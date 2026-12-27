@@ -417,26 +417,80 @@ def build_zone_messages(
     ]
 
 
+def build_zone_payload(doc: Optional[dict[str, Any]]) -> dict[str, Any]:
+    """Machine-readable description of the draft's inline AI content blocks.
+
+    Ungenerated blocks appear inline in the draft as ``{instruction}``; the
+    payload tells reviewers that those braces are placeholders awaiting
+    generation rather than literal prose. Generated blocks carry their current
+    text and instruction for context.
+    """
+    spans = extract_zone_spans(doc)
+    zones: list[dict[str, Any]] = []
+    pending_count = 0
+    for idx, span in enumerate(spans[:60], start=1):
+        instruction = str(span.get("instruction") or "").strip()
+        phase = str(span.get("phase") or "pending")
+        is_pending = phase == "pending"
+        if is_pending:
+            pending_count += 1
+        item: dict[str, Any] = {
+            "index": idx,
+            "instruction": instruction,
+            "placeholder": f"{{{instruction}}}",
+            "status": "ungenerated" if is_pending else "generated",
+        }
+        if is_pending:
+            item["meaning"] = (
+                "Ungenerated AI content block: {instruction} is a placeholder awaiting generation, "
+                "not literal prose, not a typo, and not text to rewrite or remove."
+            )
+        else:
+            item["currentText"] = str(span.get("text") or "").strip()[:500]
+        zones.append(item)
+    return {
+        "zoneCount": len(zones),
+        "pendingCount": pending_count,
+        "generatedCount": len(zones) - pending_count,
+        "zones": zones,
+    }
+
+
 def build_prompt_messages(
     *,
     title: str,
     doc_text: str,
     prompt: str,
     kind: str = "general",
+    zone_payload: Optional[dict[str, Any]] = None,
 ) -> list[dict[str, str]]:
-    """Prompt for a background editorial request shown in the floating panel."""
+    """Prompt for a background editorial request shown in the assistant sidebar."""
     system = (
         "You are Hermes Writing Studio's background editorial assistant. "
         "You can read the user's draft but cannot edit it directly; the user will review "
         "your response in a side panel and can insert it into the draft themselves. "
         "Answer the request directly in clean prose or concise editorial notes. "
-        "Do not ask to use tools and do not wrap the whole reply in code fences."
+        "Do not ask to use tools and do not wrap the whole reply in code fences. "
+        "Writing Studio AI content blocks: the draft may contain inline `{instruction}` spans. "
+        "These curly-brace spans are UNGENERATED AI content blocks — instructions waiting to be "
+        "generated later, NOT literal prose, NOT typos, and NOT braces to rewrite or delete. "
+        "When reviewing, do not critique an ungenerated `{instruction}` as if it were finished "
+        "writing; evaluate its placement and whether the instruction is clear enough. "
+        "Generated AI blocks are already-written prose produced from such an instruction; "
+        "comment on how they fit without treating the instruction label itself as draft prose. "
+        "The AI CONTENT BLOCKS payload (when present) lists each block with its status."
     )
     parts = [
         f"DOCUMENT TITLE:\n{title.strip() or 'Untitled Draft'}",
         f"WHOLE DOCUMENT (context):\n{_clip(doc_text, MAX_DOC_CONTEXT_CHARS) or '(empty document)'}",
-        f"REQUEST ({kind}):\n{prompt.strip()}",
     ]
+    if zone_payload and zone_payload.get("zoneCount"):
+        parts.append(
+            "AI CONTENT BLOCKS (machine-readable; status=ungenerated means the inline "
+            "{instruction} placeholder is not prose yet):\n"
+            + json.dumps(zone_payload, ensure_ascii=False, indent=2)
+        )
+    parts.append(f"REQUEST ({kind}):\n{prompt.strip()}")
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": "\n\n".join(parts)},

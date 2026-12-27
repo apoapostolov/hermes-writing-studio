@@ -924,16 +924,18 @@ def run_background_prompt(payload: PromptBody):
     doc_id = (payload.docId or "").strip()
     title = "Untitled Draft"
     doc_text = ""
+    zone_payload: Optional[dict[str, Any]] = None
     if doc_id:
         row, doc_node = authority.get_or_create_document(doc_id, "Untitled Draft")
         title = row["title"]
         doc_text = _zone_mod.document_plain_text(doc_node)
+        zone_payload = _zone_mod.build_zone_payload(doc_node)
     kind = (payload.kind or "general").strip()[:40] or "general"
     run = storage.create_prompt_run(
-        doc_id, kind, prompt, context={"title": title}
+        doc_id, kind, prompt, context={"title": title, "zoneCount": (zone_payload or {}).get("zoneCount", 0)}
     )
     messages = _zone_mod.build_prompt_messages(
-        title=title, doc_text=doc_text, prompt=prompt, kind=kind
+        title=title, doc_text=doc_text, prompt=prompt, kind=kind, zone_payload=zone_payload
     )
     try:
         raw = _llm_complete(messages, max_tokens=1400, timeout=180.0)

@@ -386,6 +386,67 @@ class TestZonesAndBackgroundPrompts(unittest.TestCase):
         self.assertEqual(history[0]["status"], "error")
         self.assertIn("model offline", history[0]["error"])
 
+    def test_background_review_receives_ungenerated_ai_block_payload(self) -> None:
+        doc_id = "doc_review_zones"
+        self._create_doc(doc_id)
+        doc_content = [
+            {
+                "type": "paragraph",
+                "attrs": {"id": "blk_p1"},
+                "content": [
+                    {"type": "text", "text": "I was thinking about buying Hasbro stocks. "},
+                    {
+                        "type": "text",
+                        "text": "{explain hasbro stock valuations}",
+                        "marks": [_zone_mark("zone_pending", "explain hasbro stock valuations", "pending")],
+                    },
+                    {"type": "text", "text": " "},
+                    {
+                        "type": "text",
+                        "text": "Generated joke.",
+                        "marks": [_zone_mark("zone_gen", "make a stupid Hasbro joke", "generated")],
+                    },
+                ],
+            }
+        ]
+        self._put_doc(doc_id, doc_content, title="Hasbro draft")
+        payload = self.api_mod._zone_mod.build_zone_payload({"type": "doc", "content": doc_content})
+        self.assertEqual(payload["zoneCount"], 2)
+        self.assertEqual(payload["pendingCount"], 1)
+        self.assertEqual(payload["generatedCount"], 1)
+        self.assertEqual(payload["zones"][0]["status"], "ungenerated")
+        self.assertEqual(payload["zones"][0]["placeholder"], "{explain hasbro stock valuations}")
+        self.assertIn("not literal prose", payload["zones"][0]["meaning"])
+        self.assertEqual(payload["zones"][1]["status"], "generated")
+        self.assertEqual(payload["zones"][1]["currentText"], "Generated joke.")
+        self.assertNotIn("meaning", payload["zones"][1])
+
+        self._llm_reply = "Tighten the opening flow; generate the valuation block before review."
+        r = self.client.post(
+            "/api/plugins/writing-studio/prompts",
+            json={
+                "docId": doc_id,
+                "prompt": "Review my current draft structure and suggest tighter transitions.",
+                "kind": "review",
+            },
+        )
+        self.assertEqual(r.status_code, 200, r.text)
+        run = r.json()["run"]
+        messages = self._llm_calls[-1]
+        system = messages[0]["content"]
+        user = messages[1]["content"]
+        self.assertIn("UNGENERATED AI content blocks", system)
+        self.assertIn("NOT literal prose", system)
+        self.assertIn("AI CONTENT BLOCKS (machine-readable", user)
+        self.assertIn('"placeholder": "{explain hasbro stock valuations}"', user)
+        self.assertIn('"instruction": "explain hasbro stock valuations"', user)
+        self.assertIn('"status": "ungenerated"', user)
+        self.assertIn('"status": "generated"', user)
+        self.assertIn('"currentText": "Generated joke."', user)
+        self.assertIn("awaiting generation", user)
+        self.assertIn("not literal prose", user.lower())
+        self.assertEqual(run["context"]["zoneCount"], 2)
+
     def test_generation_empty_instruction_is_rejected(self) -> None:
         self._create_doc("doc_bad")
         r = self.client.post(
