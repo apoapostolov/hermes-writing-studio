@@ -39,6 +39,63 @@ export interface HandoffNote {
   created_at: string;
 }
 
+export interface ZoneGeneration {
+  id: string;
+  zoneId: string;
+  docId: string;
+  seq: number;
+  parentId: string | null;
+  text: string;
+  source: 'generated' | 'manual' | string;
+  model?: string | null;
+  instruction?: string;
+  context?: Record<string, unknown> | null;
+  createdAt: string;
+}
+
+export interface ZoneRecord {
+  zoneId: string;
+  docId: string;
+  instruction: string;
+  currentGenerationId: string | null;
+  currentText: string | null;
+  currentIndex: number;
+  canUndo: boolean;
+  canRedo: boolean;
+  generations: ZoneGeneration[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ZoneGeneratePayload {
+  instruction: string;
+  paragraphText: string;
+  docText: string;
+  title: string;
+  previousText?: string;
+}
+
+export interface ZoneResponse {
+  ok: boolean;
+  zone: ZoneRecord;
+  generation?: ZoneGeneration | null;
+}
+
+export interface PromptRun {
+  id: string;
+  docId: string;
+  kind: string;
+  zoneId?: string | null;
+  prompt: string;
+  context?: Record<string, unknown> | null;
+  status: 'running' | 'done' | 'error' | string;
+  response?: string | null;
+  error?: string | null;
+  model?: string | null;
+  createdAt: string;
+  completedAt?: string | null;
+}
+
 export interface DocumentPayload {
   document: StudioDocument;
   stats: ProvenanceStats;
@@ -46,6 +103,7 @@ export interface DocumentPayload {
   pendingApprovals: PendingApproval[];
   dictationCount: number;
   handoffNotes?: HandoffNote[];
+  zones?: ZoneRecord[];
 }
 
 export interface HermesContextPayload {
@@ -255,3 +313,52 @@ export const addHandoffNote = (docId: string, note: string, kind: 'brief' | 'han
     method: 'POST',
     body: { note, kind, author },
   });
+
+// --- Inline AI zones & background prompts ---
+
+const docPath = (docId: string) => `/documents/${encodeURIComponent(docId)}`;
+
+export const fetchZones = (docId: string) =>
+  studioRest<{ zones: ZoneRecord[] }>(`${docPath(docId)}/zones`);
+
+export const generateZone = (docId: string, zoneId: string, payload: ZoneGeneratePayload) =>
+  studioRest<ZoneResponse>(
+    `${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/generate`,
+    { method: 'POST', body: payload, timeoutMs: 240_000 }
+  );
+
+export const undoZone = (docId: string, zoneId: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/undo`, {
+    method: 'POST',
+    body: {},
+  });
+
+export const redoZone = (docId: string, zoneId: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/redo`, {
+    method: 'POST',
+    body: {},
+  });
+
+export const updateZoneText = (docId: string, zoneId: string, text: string, instruction?: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/text`, {
+    method: 'POST',
+    body: { text, ...(instruction ? { instruction } : {}) },
+  });
+
+export const selectZoneGeneration = (docId: string, zoneId: string, generationId: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/select`, {
+    method: 'POST',
+    body: { generationId },
+  });
+
+export const runBackgroundPrompt = (docId: string | null, prompt: string, kind = 'general') =>
+  studioRest<{ ok: boolean; run: PromptRun }>('/prompts', {
+    method: 'POST',
+    body: { docId: docId || '', prompt, kind },
+    timeoutMs: 240_000,
+  });
+
+export const fetchPromptRuns = (docId: string | null, limit = 20) =>
+  studioRest<{ runs: PromptRun[] }>(
+    `/prompts?limit=${limit}${docId ? `&docId=${encodeURIComponent(docId)}` : ''}`
+  );

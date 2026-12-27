@@ -62,6 +62,7 @@ with _LOAD_LOCK:
     _aip_mod = _load_sibling("aip_classifier")
     _authority_mod = _load_sibling("authority")
     _exporter_mod = _load_sibling("exporter")
+    _zone_mod = _load_sibling("zone_engine")
 
 StudioStorage = _storage_mod.StudioStorage
 DocumentAuthority = _authority_mod.DocumentAuthority
@@ -120,6 +121,36 @@ def _broadcast_event(event: dict[str, Any]) -> None:
                 _WS_CLIENTS.discard(target)
 
         loop.create_task(_send())
+
+
+def _llm_complete(messages: list[dict[str, Any]], *, max_tokens: Optional[int] = None, timeout: float = 180.0) -> str:
+    """Run a background completion through Hermes' host-owned plugin LLM service.
+
+    Never creates or touches a chat session: uses ``ctx.llm.complete`` bound to
+    the active model/auth when the plugin context is present in this process,
+    falling back to the host facade if the dashboard backend runs standalone.
+    """
+    ctx = None
+    getter = getattr(_storage_mod, "plugin_context", None)
+    if callable(getter):
+        ctx = getter()
+    llm = getattr(ctx, "llm", None) if ctx is not None else None
+    if llm is None:
+        try:
+            from agent.plugin_llm import PluginLlm  # type: ignore
+
+            llm = PluginLlm(plugin_id="writing-studio")
+        except Exception as exc:  # pragma: no cover - standalone/dashboard-only host
+            raise RuntimeError(
+                "Background prompts need the Hermes plugin LLM service (run inside Hermes)."
+            ) from exc
+    res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout)
+    text = getattr(res, "text", None)
+    if text is None and isinstance(res, dict):
+        text = res.get("text")
+    if text is None:
+        text = str(res)
+    return str(text)
 
 
 def _ws_upgrade_authorized(ws: WebSocket) -> bool:
@@ -203,6 +234,29 @@ class HandoffNoteBody(BaseModel):
     note: str
     kind: str = "handoff"
     author: str = "user"
+
+
+class ZoneGenerateBody(BaseModel):
+    instruction: str
+    paragraphText: str = ""
+    docText: str = ""
+    title: str = ""
+    previousText: str = ""
+
+
+class ZoneEditBody(BaseModel):
+    text: str
+    instruction: Optional[str] = None
+
+
+class ZoneSelectBody(BaseModel):
+    generationId: str
+
+
+class PromptBody(BaseModel):
+    docId: Optional[str] = None
+    prompt: str
+    kind: str = "general"
 
 
 # --- Routes ---
@@ -341,6 +395,7 @@ def get_document(doc_id: str):
         "pendingApprovals": storage.get_pending_approvals(doc_id),
         "dictationCount": len(storage.get_dictation_texts(doc_id)),
         "handoffNotes": storage.get_handoff_notes(doc_id, limit=12),
+        "zones": storage.list_zones(doc_id),
     }
 
 
@@ -355,6 +410,7 @@ def update_document(doc_id: str, payload: UpdateDocumentBody):
         float(prov.get("laundering_similarity", 0.85)),
         int(prov.get("laundering_min_chars", 24)),
     )
+    zones = _zone_mod.sync_document_zones(storage, doc_id, res["docNode"])
     _broadcast_event({"type": "doc_updated", "docId": doc_id})
     return {
         "document": {
@@ -369,6 +425,7 @@ def update_document(doc_id: str, payload: UpdateDocumentBody):
         "restoredAiMarks": res["restoredAiMarks"],
         "userEditedBlocks": res["userEditedBlocks"],
         "pendingApprovals": storage.get_pending_approvals(doc_id),
+        "zones": zones,
     }
 
 
@@ -510,6 +567,7 @@ def restore_version(doc_id: str, version_id: str):
     row, _ = authority.get_or_create_document(doc_id)
     content = json.loads(ver["content"])
     res = authority.apply_user_update(doc_id, row["title"], content)
+    zones = _zone_mod.sync_document_zones(storage, doc_id, res["docNode"])
     storage.append_audit_log("doc.restore", "user", doc_id, "allowed", {"versionId": version_id, "version": ver["version"]})
     _broadcast_event({"type": "doc_updated", "docId": doc_id})
     return {
@@ -521,6 +579,7 @@ def restore_version(doc_id: str, version_id: str):
             "updated_at": res["docRow"]["updated_at"],
         },
         "stats": provenance_stats(res["docNode"]),
+        "zones": zones,
     }
 
 
@@ -640,6 +699,189 @@ def export_document(doc_id: str, payload: ExportBody):
         "content": content,
         "stats": exported["stats"],
     }
+
+
+# --- Inline AI Zones & Background Prompts ---
+
+
+def _find_generation(zone: dict[str, Any]) -> Optional[dict[str, Any]]:
+    return next((g for g in zone.get("generations") or [] if g["id"] == zone.get("currentGenerationId")), None)
+
+
+@router.get("/documents/{doc_id}/zones")
+def list_zones(doc_id: str):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    return {"zones": storage.list_zones(doc_id)}
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/generate")
+def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
+    instruction = (payload.instruction or "").strip()[:500]
+    if not instruction:
+        raise HTTPException(status_code=400, detail="instruction is required")
+    storage, authority, _ = _runtime()
+    row, doc_node = authority.get_or_create_document(doc_id)
+    span = next((s for s in _zone_mod.extract_zone_spans(doc_node) if s["zoneId"] == zone_id), None)
+    paragraph_text = (payload.paragraphText or "").strip() or (span or {}).get("paragraphText") or ""
+    doc_text = (payload.docText or "").strip() or _zone_mod.document_plain_text(doc_node)
+    title = (payload.title or "").strip() or row["title"]
+    messages = _zone_mod.build_zone_messages(
+        title=title,
+        doc_text=doc_text,
+        paragraph_text=paragraph_text,
+        instruction=instruction,
+        previous_text=(payload.previousText or "").strip() or None,
+    )
+    try:
+        raw = _llm_complete(messages, max_tokens=700, timeout=180.0)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Background zone generation failed: {exc}") from exc
+    text = _zone_mod.clean_zone_text(raw)
+    if not text:
+        raise HTTPException(status_code=502, detail="The model returned an empty response for this zone.")
+    zone = storage.add_zone_generation(
+        doc_id,
+        zone_id,
+        instruction,
+        text,
+        source="generated",
+        context={"title": title, "paragraphText": paragraph_text[:1200]},
+    )
+    storage.append_audit_log(
+        "zone.generate",
+        "background",
+        doc_id,
+        "allowed",
+        {"zoneId": zone_id, "instruction": instruction, "chars": len(text)},
+    )
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+def _zone_move(doc_id: str, zone_id: str, direction: str):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    existing = storage.get_zone(zone_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Zone {zone_id!r} not found")
+    zone = storage.move_zone_generation(zone_id, direction)
+    if zone is None:
+        msg = "Already at the oldest generation." if direction == "undo" else "Nothing to redo."
+        raise HTTPException(status_code=409, detail=msg)
+    storage.append_audit_log(
+        f"zone.{direction}", "user", doc_id, "allowed", {"zoneId": zone_id}
+    )
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/undo")
+def undo_zone(doc_id: str, zone_id: str):
+    return _zone_move(doc_id, zone_id, "undo")
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/redo")
+def redo_zone(doc_id: str, zone_id: str):
+    return _zone_move(doc_id, zone_id, "redo")
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/text")
+def edit_zone_text(doc_id: str, zone_id: str, payload: ZoneEditBody):
+    storage, authority, _ = _runtime()
+    _, doc_node = authority.get_or_create_document(doc_id)
+    existing = storage.get_zone(zone_id)
+    span = next((s for s in _zone_mod.extract_zone_spans(doc_node) if s["zoneId"] == zone_id), None)
+    instruction = (
+        (payload.instruction or "").strip()
+        or (existing or {}).get("instruction")
+        or (span or {}).get("instruction")
+        or ""
+    )
+    if not instruction:
+        raise HTTPException(status_code=400, detail="instruction is required")
+    zone = storage.record_manual_zone_edit(doc_id, zone_id, instruction, payload.text)
+    storage.append_audit_log(
+        "zone.edit", "user", doc_id, "allowed", {"zoneId": zone_id, "chars": len(payload.text.strip())}
+    )
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/select")
+def select_zone_generation(doc_id: str, zone_id: str, payload: ZoneSelectBody):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    gen_id = (payload.generationId or "").strip()
+    if not gen_id:
+        raise HTTPException(status_code=400, detail="generationId is required")
+    zone = storage.select_zone_generation(zone_id, gen_id)
+    if zone is None:
+        raise HTTPException(status_code=404, detail="Zone or generation not found")
+    storage.append_audit_log(
+        "zone.select", "user", doc_id, "allowed", {"zoneId": zone_id, "generationId": gen_id}
+    )
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+@router.post("/prompts")
+def run_background_prompt(payload: PromptBody):
+    prompt = (payload.prompt or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+    storage, authority, _ = _runtime()
+    doc_id = (payload.docId or "").strip()
+    title = "Untitled Draft"
+    doc_text = ""
+    if doc_id:
+        row, doc_node = authority.get_or_create_document(doc_id, "Untitled Draft")
+        title = row["title"]
+        doc_text = _zone_mod.document_plain_text(doc_node)
+    kind = (payload.kind or "general").strip()[:40] or "general"
+    run = storage.create_prompt_run(
+        doc_id, kind, prompt, context={"title": title}
+    )
+    messages = _zone_mod.build_prompt_messages(
+        title=title, doc_text=doc_text, prompt=prompt, kind=kind
+    )
+    try:
+        raw = _llm_complete(messages, max_tokens=1400, timeout=180.0)
+    except Exception as exc:
+        err = f"Background prompt failed: {exc}"
+        storage.fail_prompt_run(run["id"], err)
+        if doc_id:
+            storage.append_audit_log("prompt.background", "background", doc_id, "blocked", {"runId": run["id"], "error": err})
+        _broadcast_event({"type": "prompt_updated", "docId": doc_id, "runId": run["id"]})
+        raise HTTPException(status_code=503, detail=err) from exc
+    response_text = _zone_mod.clean_prompt_response(raw) or "(The model returned an empty response.)"
+    done = storage.complete_prompt_run(run["id"], response_text)
+    if doc_id:
+        storage.append_audit_log(
+            "prompt.background",
+            "background",
+            doc_id,
+            "allowed",
+            {"runId": run["id"], "kind": kind, "chars": len(response_text)},
+        )
+    _broadcast_event({"type": "prompt_updated", "docId": doc_id, "runId": run["id"]})
+    return {"ok": True, "run": done}
+
+
+@router.get("/prompts")
+def list_background_prompts(docId: str = "", limit: int = 20):
+    storage, _, _ = _runtime()
+    doc_id = (docId or "").strip() or None
+    return {"runs": storage.list_prompt_runs(doc_id=doc_id, limit=min(max(limit, 1), 100))}
+
+
+@router.get("/prompts/{run_id}")
+def get_background_prompt(run_id: str):
+    storage, _, _ = _runtime()
+    run = storage.get_prompt_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Prompt run not found")
+    return {"run": run}
 
 
 @router.post("/audio/transcribe")

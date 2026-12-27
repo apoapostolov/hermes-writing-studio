@@ -39,6 +39,11 @@ def bind_context(ctx: Any) -> None:
     _CTX = ctx
 
 
+def plugin_context() -> Any:
+    """The bound Hermes plugin context (gateway process), or None in standalone/dashboard-only tests."""
+    return _CTX
+
+
 def _load_config_yaml(text: str) -> Any:
     """Parse a ``config.yaml`` document the way Hermes core does.
 
@@ -254,6 +259,52 @@ class StudioStorage:
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_handoff_doc ON doc_handoff_notes (doc_id, created_at);
+
+                CREATE TABLE IF NOT EXISTS zone_state (
+                    zone_id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    instruction TEXT NOT NULL,
+                    current_generation_id TEXT,
+                    redo_stack TEXT NOT NULL DEFAULT '[]',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_zone_state_doc ON zone_state (doc_id);
+
+                CREATE TABLE IF NOT EXISTS zone_generations (
+                    id TEXT PRIMARY KEY,
+                    zone_id TEXT NOT NULL,
+                    doc_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    parent_id TEXT,
+                    text TEXT NOT NULL,
+                    source TEXT NOT NULL,
+                    model TEXT,
+                    instruction TEXT,
+                    context_json TEXT,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_zone_generations_zone ON zone_generations (zone_id, seq);
+                CREATE INDEX IF NOT EXISTS idx_zone_generations_doc ON zone_generations (doc_id);
+
+                CREATE TABLE IF NOT EXISTS prompt_runs (
+                    id TEXT PRIMARY KEY,
+                    doc_id TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    zone_id TEXT,
+                    prompt TEXT NOT NULL,
+                    context_json TEXT,
+                    status TEXT NOT NULL,
+                    response TEXT,
+                    error TEXT,
+                    model TEXT,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_prompt_runs_doc ON prompt_runs (doc_id, created_at);
                 """
             )
             self.conn.commit()
@@ -422,6 +473,9 @@ class StudioStorage:
             cur = self.conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
             self.conn.execute("DELETE FROM ai_sentences_ledger WHERE doc_id = ?", (doc_id,))
             self.conn.execute("DELETE FROM pending_approvals WHERE doc_id = ?", (doc_id,))
+            self.conn.execute("DELETE FROM zone_generations WHERE doc_id = ?", (doc_id,))
+            self.conn.execute("DELETE FROM zone_state WHERE doc_id = ?", (doc_id,))
+            self.conn.execute("DELETE FROM prompt_runs WHERE doc_id = ?", (doc_id,))
             self.conn.commit()
             return cur.rowcount > 0
 
@@ -689,6 +743,330 @@ class StudioStorage:
                 (doc_id, limit),
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
+
+    # --- Inline AI Zones & Generation History ---
+
+    def _zone_public(self, row: dict[str, Any]) -> dict[str, Any]:
+        with self._lock:
+            gen_rows = self.conn.execute(
+                "SELECT * FROM zone_generations WHERE zone_id = ? ORDER BY seq ASC",
+                (row["zone_id"],),
+            ).fetchall()
+        gens = [
+            {
+                "id": g["id"],
+                "zoneId": g["zone_id"],
+                "docId": g["doc_id"],
+                "seq": int(g["seq"]),
+                "parentId": g["parent_id"],
+                "text": g["text"],
+                "source": g["source"],
+                "model": g["model"],
+                "instruction": g["instruction"],
+                "context": json.loads(g["context_json"]) if g["context_json"] else None,
+                "createdAt": g["created_at"],
+            }
+            for g in gen_rows
+        ]
+        ids = {g["id"] for g in gens}
+        current_id = row.get("current_generation_id")
+        current = next((g for g in gens if g["id"] == current_id), None)
+        if current is None:
+            current_id = None
+        try:
+            redo_stack = [str(x) for x in json.loads(row.get("redo_stack") or "[]")]
+        except (ValueError, TypeError):
+            redo_stack = []
+        redo_stack = [x for x in redo_stack if x in ids]
+        current_index = next((i for i, g in enumerate(gens) if g["id"] == current_id), -1)
+        return {
+            "zoneId": row["zone_id"],
+            "docId": row["doc_id"],
+            "instruction": row["instruction"],
+            "currentGenerationId": current_id,
+            "currentText": current["text"] if current else None,
+            "currentIndex": current_index,
+            "canUndo": bool(current and current["parentId"] and current["parentId"] in ids),
+            "canRedo": bool(redo_stack and redo_stack[-1] in ids),
+            "generations": gens,
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+
+    def upsert_zone(self, doc_id: str, zone_id: str, instruction: str) -> dict[str, Any]:
+        now = _utc_now()
+        clean_instruction = (instruction or "").strip()[:500]
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                self.conn.execute(
+                    """
+                    INSERT INTO zone_state (zone_id, doc_id, instruction, current_generation_id, redo_stack, created_at, updated_at)
+                    VALUES (?, ?, ?, NULL, '[]', ?, ?)
+                    """,
+                    (zone_id, doc_id, clean_instruction, now, now),
+                )
+                self.conn.commit()
+            elif row["instruction"] != clean_instruction or row["doc_id"] != doc_id:
+                self.conn.execute(
+                    "UPDATE zone_state SET instruction = ?, doc_id = ?, updated_at = ? WHERE zone_id = ?",
+                    (clean_instruction, doc_id, now, zone_id),
+                )
+                self.conn.commit()
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+        return self._zone_public(dict(row))
+
+    def get_zone(self, zone_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+        return self._zone_public(dict(row)) if row else None
+
+    def list_zones(self, doc_id: str) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self.conn.execute(
+                "SELECT * FROM zone_state WHERE doc_id = ? ORDER BY created_at ASC, rowid ASC",
+                (doc_id,),
+            ).fetchall()
+        return [self._zone_public(dict(r)) for r in rows]
+
+    def add_zone_generation(
+        self,
+        doc_id: str,
+        zone_id: str,
+        instruction: str,
+        text: str,
+        source: str = "generated",
+        model: Optional[str] = None,
+        context: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        clean_text = (text or "").strip()
+        clean_instruction = (instruction or "").strip()[:500]
+        gen_id = f"gen_{uuid.uuid4().hex[:12]}"
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                self.conn.execute(
+                    """
+                    INSERT INTO zone_state (zone_id, doc_id, instruction, current_generation_id, redo_stack, created_at, updated_at)
+                    VALUES (?, ?, ?, NULL, '[]', ?, ?)
+                    """,
+                    (zone_id, doc_id, clean_instruction, now, now),
+                )
+                parent_id = None
+            else:
+                parent_id = row["current_generation_id"]
+                if row["instruction"] != clean_instruction or row["doc_id"] != doc_id:
+                    self.conn.execute(
+                        "UPDATE zone_state SET instruction = ?, doc_id = ? WHERE zone_id = ?",
+                        (clean_instruction, doc_id, zone_id),
+                    )
+            seq_row = self.conn.execute(
+                "SELECT COALESCE(MAX(seq), 0) AS m FROM zone_generations WHERE zone_id = ?", (zone_id,)
+            ).fetchone()
+            seq = int(seq_row["m"] if seq_row else 0) + 1
+            self.conn.execute(
+                """
+                INSERT INTO zone_generations
+                (id, zone_id, doc_id, seq, parent_id, text, source, model, instruction, context_json, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    gen_id,
+                    zone_id,
+                    doc_id,
+                    seq,
+                    parent_id,
+                    clean_text,
+                    source,
+                    model,
+                    clean_instruction,
+                    json.dumps(context, ensure_ascii=False) if context else None,
+                    now,
+                ),
+            )
+            self.conn.execute(
+                "UPDATE zone_state SET current_generation_id = ?, redo_stack = '[]', updated_at = ? WHERE zone_id = ?",
+                (gen_id, now, zone_id),
+            )
+            self.conn.commit()
+        return self.get_zone(zone_id)  # type: ignore[return-value]
+
+    def record_manual_zone_edit(
+        self, doc_id: str, zone_id: str, instruction: str, text: str
+    ) -> dict[str, Any]:
+        clean_text = (text or "").strip()
+        clean_instruction = (instruction or "").strip()[:500]
+        self.upsert_zone(doc_id, zone_id, clean_instruction)
+        zone = self.get_zone(zone_id)
+        if zone is None:
+            return self.upsert_zone(doc_id, zone_id, clean_instruction)
+        if not clean_text:
+            return zone
+        current = next((g for g in zone["generations"] if g["id"] == zone["currentGenerationId"]), None)
+        if current and current["text"] == clean_text:
+            return zone
+        now = _utc_now()
+        if current and current["source"] == "manual":
+            with self._lock:
+                self.conn.execute(
+                    "UPDATE zone_generations SET text = ?, instruction = ? WHERE id = ?",
+                    (clean_text, clean_instruction, current["id"]),
+                )
+                self.conn.execute(
+                    "UPDATE zone_state SET updated_at = ? WHERE zone_id = ?", (now, zone_id)
+                )
+                self.conn.commit()
+            return self.get_zone(zone_id)  # type: ignore[return-value]
+        return self.add_zone_generation(
+            doc_id, zone_id, clean_instruction, clean_text, source="manual"
+        )
+
+    def move_zone_generation(self, zone_id: str, direction: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                return None
+            gen_rows = self.conn.execute(
+                "SELECT id, parent_id FROM zone_generations WHERE zone_id = ? ORDER BY seq ASC", (zone_id,)
+            ).fetchall()
+            ids = {g["id"] for g in gen_rows}
+            current_id = row["current_generation_id"]
+            try:
+                stack = [str(x) for x in json.loads(row["redo_stack"] or "[]")]
+            except (ValueError, TypeError):
+                stack = []
+            stack = [x for x in stack if x in ids]
+            now = _utc_now()
+            if direction == "undo":
+                current = next((g for g in gen_rows if g["id"] == current_id), None)
+                if current is None or not current["parent_id"] or current["parent_id"] not in ids:
+                    return None
+                parent_id = current["parent_id"]
+                stack.append(current_id)
+                self.conn.execute(
+                    "UPDATE zone_state SET current_generation_id = ?, redo_stack = ?, updated_at = ? WHERE zone_id = ?",
+                    (parent_id, json.dumps(stack), now, zone_id),
+                )
+            elif direction == "redo":
+                if not stack:
+                    return None
+                nxt = stack.pop()
+                self.conn.execute(
+                    "UPDATE zone_state SET current_generation_id = ?, redo_stack = ?, updated_at = ? WHERE zone_id = ?",
+                    (nxt, json.dumps(stack), now, zone_id),
+                )
+            else:
+                raise ValueError("direction must be 'undo' or 'redo'")
+            self.conn.commit()
+        return self.get_zone(zone_id)
+
+    def select_zone_generation(self, zone_id: str, generation_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                return None
+            gen = self.conn.execute(
+                "SELECT id FROM zone_generations WHERE id = ? AND zone_id = ?", (generation_id, zone_id)
+            ).fetchone()
+            if gen is None:
+                return None
+            self.conn.execute(
+                "UPDATE zone_state SET current_generation_id = ?, redo_stack = '[]', updated_at = ? WHERE zone_id = ?",
+                (generation_id, _utc_now(), zone_id),
+            )
+            self.conn.commit()
+        return self.get_zone(zone_id)
+
+    # --- Background Prompt Runs ---
+
+    @staticmethod
+    def _prompt_public(row: Any) -> dict[str, Any]:
+        data = dict(row)
+        return {
+            "id": data["id"],
+            "docId": data["doc_id"],
+            "kind": data["kind"],
+            "zoneId": data.get("zone_id"),
+            "prompt": data["prompt"],
+            "context": json.loads(data["context_json"]) if data.get("context_json") else None,
+            "status": data["status"],
+            "response": data.get("response"),
+            "error": data.get("error"),
+            "model": data.get("model"),
+            "createdAt": data["created_at"],
+            "completedAt": data.get("completed_at"),
+        }
+
+    def create_prompt_run(
+        self,
+        doc_id: str,
+        kind: str,
+        prompt: str,
+        zone_id: Optional[str] = None,
+        context: Optional[dict[str, Any]] = None,
+    ) -> dict[str, Any]:
+        run_id = f"run_{uuid.uuid4().hex[:12]}"
+        now = _utc_now()
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO prompt_runs
+                (id, doc_id, kind, zone_id, prompt, context_json, status, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, 'running', ?)
+                """,
+                (
+                    run_id,
+                    doc_id or "",
+                    kind or "general",
+                    zone_id,
+                    prompt,
+                    json.dumps(context, ensure_ascii=False) if context else None,
+                    now,
+                ),
+            )
+            self.conn.commit()
+        return self.get_prompt_run(run_id)  # type: ignore[return-value]
+
+    def complete_prompt_run(self, run_id: str, response: str, model: Optional[str] = None) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self.conn.execute(
+                """
+                UPDATE prompt_runs
+                SET status = 'done', response = ?, model = COALESCE(?, model), completed_at = ?
+                WHERE id = ?
+                """,
+                (response, model, _utc_now(), run_id),
+            )
+            self.conn.commit()
+        return self.get_prompt_run(run_id)
+
+    def fail_prompt_run(self, run_id: str, error: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            self.conn.execute(
+                "UPDATE prompt_runs SET status = 'error', error = ?, completed_at = ? WHERE id = ?",
+                (error, _utc_now(), run_id),
+            )
+            self.conn.commit()
+        return self.get_prompt_run(run_id)
+
+    def get_prompt_run(self, run_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM prompt_runs WHERE id = ?", (run_id,)).fetchone()
+        return self._prompt_public(row) if row else None
+
+    def list_prompt_runs(self, doc_id: Optional[str] = None, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            if doc_id:
+                rows = self.conn.execute(
+                    "SELECT * FROM prompt_runs WHERE doc_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?",
+                    (doc_id, limit),
+                ).fetchall()
+            else:
+                rows = self.conn.execute(
+                    "SELECT * FROM prompt_runs ORDER BY created_at DESC, rowid DESC LIMIT ?", (limit,)
+                ).fetchall()
+        return [self._prompt_public(r) for r in rows]
 
     # --- Sync Fingerprint (for out-of-process agent updates) ---
 

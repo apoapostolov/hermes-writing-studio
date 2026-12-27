@@ -1,10 +1,12 @@
 import type React from 'react';
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { atom, host, useValue } from '@hermes/plugin-sdk';
-import { clearStudioFocus, sendStudioFocus } from '../api/studio-api.ts';
+import { clearStudioFocus, fetchPromptRuns, runBackgroundPrompt, sendStudioFocus, type PromptRun } from '../api/studio-api.ts';
 import { useDocumentState } from '../hooks/useDocumentState.ts';
+import { useZones } from '../hooks/useZones.ts';
 import { ApprovalsAuditDialog } from './ApprovalsAuditDialog.tsx';
 import { ExportDialog } from './ExportDialog.tsx';
+import { FloatingPromptPanel } from './FloatingPromptPanel.tsx';
 import {
   ColumnsIcon,
   DownloadIcon,
@@ -13,6 +15,7 @@ import {
   PanelRightIcon,
   PlusIcon,
   ShieldIcon,
+  WandIcon,
 } from './Icons.tsx';
 import { NoctowlRail } from './NoctowlRail.tsx';
 import { StudioEditor, type HeadingFocusRequest } from './StudioEditor.tsx';
@@ -37,16 +40,21 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
 }) => {
   const docSelectId = useId();
   const exportSignal = useValue($exportDialogSignal);
-  const activeSession = useValue(host.state.focusedStoredSessionId);
   const activeProfile = useValue(host.state.profile);
 
   const state = useDocumentState();
+  const zoneState = useZones(state.docId, state.title, state.content, state.savedTick);
   const [auditOpen, setAuditOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(true);
   const [selectionText, setSelectionText] = useState('');
   const [focusHeading, setFocusHeading] = useState<HeadingFocusRequest | null>(null);
+  const [panelOpen, setPanelOpen] = useState(false);
+  const [focusedZoneId, setFocusedZoneId] = useState<string | null>(null);
+  const [promptRuns, setPromptRuns] = useState<PromptRun[]>([]);
+  const knownZoneIdsRef = useRef<Set<string>>(new Set());
+  const promptRunsDocRef = useRef(state.docId);
 
   useEffect(() => {
     if (exportSignal > 0) {
@@ -80,52 +88,119 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
     };
   }, []);
 
-  const stagePromptInChat = async (prompt: string, statusNotice: string) => {
-    const delivered = await host.composer.setDraft(activeSession ?? null, prompt);
-    if (delivered) {
-      host.composer.focus(activeSession ?? null);
-      state.setStatusMessage(statusNotice);
-      return;
-    }
-
-    if (mode === 'page') {
-      onOpenSplit();
-      window.setTimeout(() => {
-        const sid = host.state.focusedStoredSessionId.get();
-        void host.composer.setDraft(sid ?? null, prompt).then((ok) => {
-          if (ok) {
-            host.composer.focus(sid ?? null);
-          }
+  // Load background prompt history for this document
+  useEffect(() => {
+    promptRunsDocRef.current = state.docId;
+    knownZoneIdsRef.current = new Set();
+    const target = state.docId;
+    let cancelled = false;
+    setPromptRuns([]);
+    void fetchPromptRuns(target)
+      .then((res) => {
+        if (cancelled || promptRunsDocRef.current !== target) return;
+        setPromptRuns((prev) => {
+          const pendingLocal = prev.filter((r) => r.id.startsWith('local_') && r.status === 'running');
+          return [...pendingLocal, ...res.runs];
         });
-      }, 280);
-      return;
-    }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [state.docId]);
 
-    host.notify({
-      kind: 'info',
-      title: 'Writing Studio',
-      message: 'Focus a chat pane alongside Writing Studio to send prompts to your agent.',
-    });
+  // Open the floating panel when a new inline zone appears or a document already has zones
+  useEffect(() => {
+    const currentIds = new Set(zoneState.zones.map((z) => z.zoneId));
+    const added = zoneState.zones.filter((z) => !knownZoneIdsRef.current.has(z.zoneId));
+    knownZoneIdsRef.current = currentIds;
+    if (added.length > 0) {
+      setPanelOpen(true);
+      setFocusedZoneId(added[added.length - 1].zoneId);
+    }
+  }, [zoneState.zones]);
+
+  const openPanelForZone = (zoneId: string) => {
+    setPanelOpen(true);
+    setFocusedZoneId(zoneId);
   };
 
-  const handleSendInstructionToChat = (instruction: string) => {
-    const prompt = [
-      `[Writing Studio document "${state.title}" (${state.docId})]`,
-      instruction,
-      'Use `writing_studio_read` first to inspect exact block IDs, and apply edits through `writing_studio_insert` / `writing_studio_replace` under AIP/0.1.',
-    ].join('\n\n');
-    void stagePromptInChat(prompt, 'Prompt drafted into chat.');
+  const handleRunBackgroundPrompt = (
+    instruction: string,
+    kind = 'general',
+    notice = 'Running background prompt...'
+  ) => {
+    const prompt = instruction.trim();
+    if (!prompt) return;
+    setPanelOpen(true);
+    setFocusedZoneId(null);
+    state.setStatusMessage(notice);
+    const targetDoc = state.docId;
+    const localId = `local_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const localRun: PromptRun = {
+      id: localId,
+      docId: targetDoc,
+      kind,
+      prompt,
+      status: 'running',
+      createdAt: new Date().toISOString(),
+    };
+    setPromptRuns((prev) => [localRun, ...prev]);
+    void runBackgroundPrompt(targetDoc, prompt, kind)
+      .then((res) => {
+        if (promptRunsDocRef.current !== targetDoc) return;
+        setPromptRuns((prev) => [
+          res.run,
+          ...prev.filter((r) => r.id !== localId && r.id !== res.run.id),
+        ]);
+        state.setStatusMessage('Background prompt complete — response ready in the assistant panel.');
+      })
+      .catch((err) => {
+        const message = err instanceof Error ? err.message : 'Background prompt failed';
+        setPromptRuns((prev) =>
+          prev.map((r) => (r.id === localId ? { ...r, status: 'error', error: message } : r))
+        );
+        state.setStatusMessage(message);
+      });
   };
 
   const handlePolishDictated = (transcript: string) => {
     const prompt = [
-      `Polish this freshly dictated passage from "${state.title}" (${state.docId}) while preserving my exact ideas:`,
+      `Polish this freshly dictated passage from "${state.title}" while preserving my exact ideas:`,
       '',
       `"${transcript}"`,
       '',
-      'Fix grammar or light phrasing only where needed; apply with `writing_studio_insert` or `writing_studio_replace` so net-new additions keep AIP/0.1 provenance.',
+      'Fix grammar or light phrasing only where needed. Return only the polished passage, ready to place back into the draft.',
     ].join('\n');
-    void stagePromptInChat(prompt, 'Dictated passage staged in chat.');
+    handleRunBackgroundPrompt(prompt, 'polish', 'Polishing dictated passage in background...');
+  };
+
+  const handleInsertPromptResponse = (text: string) => {
+    const body = text.trim();
+    if (!body) return;
+    void state
+      .handleAgentAction('doc.insert', { text: body })
+      .then((res) => {
+        if (res.ok) {
+          state.setStatusMessage('Inserted assistant response into the draft with AI provenance.');
+        } else if (res.requires_approval) {
+          state.setStatusMessage('Insertion queued for approval.');
+        } else {
+          state.setStatusMessage(res.error || 'Could not insert response.');
+        }
+      })
+      .catch((err) => {
+        state.setStatusMessage(err instanceof Error ? err.message : 'Could not insert response.');
+      });
+  };
+
+  const handleCopyPrompt = (text: string) => {
+    const clip = text.trim();
+    if (!clip) return;
+    void navigator.clipboard
+      ?.writeText(clip)
+      .then(() => state.setStatusMessage('Copied assistant response.'))
+      .catch(() => state.setStatusMessage('Could not copy response.'));
   };
 
   return (
@@ -181,6 +256,18 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
               <span>{state.pendingApprovals.length} pending</span>
             </button>
           )}
+
+          <button
+            type="button"
+            className="hws-btn"
+            aria-pressed={panelOpen}
+            aria-label="Toggle Studio Assistant panel"
+            title="Toggle Studio Assistant panel"
+            onClick={() => setPanelOpen((v) => !v)}
+          >
+            <WandIcon />
+            <span className="hws-btn-label">Assistant</span>
+          </button>
 
           <button type="button" className="hws-btn" aria-label="Snapshots" title="Snapshots" onClick={() => setVersionsOpen(true)}>
             <HistoryIcon />
@@ -248,6 +335,39 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           onSelectionChange={setSelectionText}
           onDictationRecorded={(t) => void state.handleDictationRecorded(t)}
           onPolishDictated={handlePolishDictated}
+          zonePatches={zoneState.patches}
+          onZoneClick={openPanelForZone}
+          assistantPanelOpen={panelOpen}
+          floatingPanel={
+            <FloatingPromptPanel
+              open={panelOpen}
+              zones={zoneState.zones}
+              focusedZoneId={focusedZoneId}
+              onClose={() => setPanelOpen(false)}
+              onFocusZone={(zoneId) => setFocusedZoneId(zoneId)}
+              onGenerateZone={(zone) => {
+                setFocusedZoneId(zone.zoneId);
+                void zoneState.generate(zone);
+              }}
+              onGenerateAll={() => void zoneState.generateAllPending()}
+              onUndoZone={(zoneId) => {
+                setFocusedZoneId(zoneId);
+                void zoneState.undo(zoneId);
+              }}
+              onRedoZone={(zoneId) => {
+                setFocusedZoneId(zoneId);
+                void zoneState.redo(zoneId);
+              }}
+              onEditZone={(zoneId, instruction, text) => zoneState.editText(zoneId, instruction, text)}
+              onSelectGeneration={(zoneId, generationId) => {
+                setFocusedZoneId(zoneId);
+                void zoneState.selectGeneration(zoneId, generationId);
+              }}
+              promptRuns={promptRuns}
+              onCopyPrompt={handleCopyPrompt}
+              onInsertPrompt={handleInsertPromptResponse}
+            />
+          }
         />
 
         {mode === 'page' && railOpen && (
@@ -266,7 +386,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             onSelectHeading={(item) =>
               setFocusHeading({ id: item.id, text: item.text, seq: Date.now() })
             }
-            onSendToChat={handleSendInstructionToChat}
+            onRunPrompt={handleRunBackgroundPrompt}
             onStatus={state.setStatusMessage}
           />
         )}

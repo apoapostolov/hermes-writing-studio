@@ -2,10 +2,12 @@ import { getSchema, type AnyExtension } from '@tiptap/core';
 import StarterKit from '@tiptap/starter-kit';
 import { TableKit } from '@tiptap/extension-table';
 import { AiProvenance, BlockId, HumanReframed, PastedProvenance } from './aip.ts';
+import { AiZone } from './zones.ts';
 
 export function schemaExtensions(): AnyExtension[] {
   return [
     AiProvenance,
+    AiZone,
     HumanReframed,
     PastedProvenance,
     StarterKit.configure({

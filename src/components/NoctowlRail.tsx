@@ -18,7 +18,7 @@ interface NoctowlRailProps {
   onResolveApproval: (approvalId: string, status: 'approved' | 'rejected') => Promise<unknown>;
   onAddHandoffNote: (note: string, kind?: 'brief' | 'handoff' | 'decision') => Promise<void>;
   onSelectHeading: (item: OutlineItem) => void;
-  onSendToChat: (instruction: string) => void;
+  onRunPrompt: (prompt: string, kind?: string) => void;
   onStatus: (msg: string) => void;
 }
 
@@ -71,7 +71,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
   onResolveApproval,
   onAddHandoffNote,
   onSelectHeading,
-  onSendToChat,
+  onRunPrompt,
   onStatus,
 }) => {
   const activeProfile = useValue(host.state.profile);
@@ -182,17 +182,22 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
             type="button"
             className="hws-btn"
             style={{ justifyContent: 'flex-start' }}
-            onClick={() => onSendToChat('Review my current draft structure and suggest tighter transitions.')}
+            onClick={() => onRunPrompt('Review my current draft structure and suggest tighter transitions.', 'review')}
           >
-            Review structure in chat
+            Review structure
           </button>
           <button
             type="button"
             className="hws-btn"
             style={{ justifyContent: 'flex-start' }}
-            onClick={() => onSendToChat('Continue the next paragraph matching my SOUL.md voice and memories.')}
+            onClick={() =>
+              onRunPrompt(
+                'Continue the next paragraph matching the voice, facts, and momentum of the current document.',
+                'draft'
+              )
+            }
           >
-            Draft next paragraph in chat
+            Draft next paragraph
           </button>
         </div>
       </section>

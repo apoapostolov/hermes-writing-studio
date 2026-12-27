@@ -10,7 +10,7 @@
   "scripts": {
     "build": "vite build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test --test-concurrency=1 tests/classifier.test.ts tests/aip-guard.test.ts tests/bundle-contract.test.ts",
+    "test": "node --test --test-concurrency=1 tests/classifier.test.ts tests/aip-guard.test.ts tests/zones.test.ts tests/bundle-contract.test.ts",
     "test:py": "/Users/Rishi/.hermes/hermes-agent/venv/bin/python -m unittest discover -s tests -p \"test_*.py\" -v",
     "lint:desktop": "node scripts/lint-desktop.mjs",
     "install:hermes": "node scripts/install-local.mjs"

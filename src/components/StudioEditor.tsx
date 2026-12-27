@@ -16,6 +16,15 @@ import {
   PastedProvenance,
   REFRAMED_MARK,
 } from '../shared/aip.ts';
+import {
+  AiZone,
+  ZONE_MARK,
+  findZoneRange,
+  findUnmarkedInstructionRanges,
+  makeZoneAttrs,
+  zoneColorIndex,
+} from '../shared/zones.ts';
+import type { ZonePatch } from '../hooks/useZones.ts';
 import { outline as extractOutline, provenanceStats, type OutlineItem, type ProvenanceStats } from '../shared/blocks.ts';
 import { useStudioVoice } from '../hooks/useStudioVoice.ts';
 import { StudioToolbar } from './StudioToolbar.tsx';
@@ -48,6 +57,10 @@ interface StudioEditorProps {
   onSelectionChange?: (selectedText: string) => void;
   onDictationRecorded: (transcript: string) => void;
   onPolishDictated: (transcript: string) => void;
+  zonePatches?: Record<string, ZonePatch>;
+  onZoneClick?: (zoneId: string) => void;
+  floatingPanel?: React.ReactNode;
+  assistantPanelOpen?: boolean;
 }
 
 export const StudioEditor: React.FC<StudioEditorProps> = ({
@@ -63,6 +76,10 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   onSelectionChange,
   onDictationRecorded,
   onPolishDictated,
+  zonePatches,
+  onZoneClick,
+  floatingPanel,
+  assistantPanelOpen,
 }) => {
   const editorId = useId();
   const titleInputId = useId();
@@ -71,10 +88,41 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const [lastDictated, setLastDictated] = useState('');
   const selectionCbRef = useRef(onSelectionChange);
   selectionCbRef.current = onSelectionChange;
+  const zoneClickCbRef = useRef(onZoneClick);
+  zoneClickCbRef.current = onZoneClick;
+  const appliedZonePatchesRef = useRef<Record<string, number>>({});
+
+  const notifyEditorChange = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      const json = ed.getJSON() as Record<string, unknown>;
+      const nextStats = provenanceStats(ed.state.doc);
+      onChange(json, nextStats);
+      onOutlineChange(extractOutline(ed.state.doc));
+    },
+    [onOutlineChange, onChange]
+  );
+
+  const normalizePendingZones = useCallback(
+    (ed: NonNullable<ReturnType<typeof useEditor>>) => {
+      const markType = ed.state.schema.marks[ZONE_MARK];
+      if (!markType) return;
+      const ranges = findUnmarkedInstructionRanges(ed.state.doc);
+      if (ranges.length === 0) return;
+      let tr = ed.state.tr;
+      for (const range of ranges) {
+        tr = tr.addMark(range.from, range.to, markType.create(makeZoneAttrs(range.instruction)));
+      }
+      ed.view.dispatch(tr.setMeta('zoneNormalize', true));
+      // onCreate/appendTransaction normalization must persist marks immediately (no user keystroke yet).
+      notifyEditorChange(ed);
+    },
+    [notifyEditorChange]
+  );
 
   const editor = useEditor({
     extensions: [
       AiProvenance,
+      AiZone,
       HumanReframed,
       PastedProvenance,
       BlockId,
@@ -84,10 +132,23 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       TableKit.configure({ table: { resizable: false } }),
     ],
     content: content || '',
+    onCreate: ({ editor: ed }) => {
+      normalizePendingZones(ed);
+    },
     editorProps: {
       attributes: {
         id: editorId,
         'aria-label': 'Document editor',
+      },
+      handleClick(view, pos) {
+        const mark = view.state.doc
+          .resolve(pos)
+          .marks()
+          .find((m) => m.type.name === ZONE_MARK);
+        if (mark && mark.attrs.zoneId) {
+          zoneClickCbRef.current?.(String(mark.attrs.zoneId));
+        }
+        return false;
       },
       handlePaste(view, _event, slice) {
         const pastedMarkType = view.state.schema.marks[PASTED_MARK];
@@ -119,10 +180,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       },
     },
     onUpdate: ({ editor: ed }) => {
-      const json = ed.getJSON() as Record<string, unknown>;
-      const nextStats = provenanceStats(ed.state.doc);
-      onChange(json, nextStats);
-      onOutlineChange(extractOutline(ed.state.doc));
+      notifyEditorChange(ed);
+      normalizePendingZones(ed);
     },
     onSelectionUpdate: ({ editor: ed }) => {
       const { from, to } = ed.state.selection;
@@ -163,7 +222,56 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
       editor.commands.setContent(content, { emitUpdate: false });
       onOutlineChange(extractOutline(editor.state.doc));
     }
-  }, [content, editor, onOutlineChange]);
+    normalizePendingZones(editor);
+  }, [content, editor, onOutlineChange, normalizePendingZones]);
+
+  // Apply explicit zone generation / history / panel-edit patches into the editor.
+  useEffect(() => {
+    if (!editor || !zonePatches) return;
+    for (const [zoneId, patch] of Object.entries(zonePatches)) {
+      if (appliedZonePatchesRef.current[zoneId] === patch.seq) continue;
+      const range = findZoneRange(editor.state.doc, zoneId);
+      if (!range) continue;
+      appliedZonePatchesRef.current[zoneId] = patch.seq;
+      const currentText = editor.state.doc.textBetween(range.from, range.to, ' ');
+      if (currentText === patch.text) continue;
+      const zoneMarkType = editor.state.schema.marks[ZONE_MARK];
+      const aiMarkType = editor.state.schema.marks[AIP_MARK];
+      if (!zoneMarkType) continue;
+      const existingAttrs = range.mark.attrs || {};
+      const existingAi = editor.state.doc
+        .resolve(range.from)
+        .marks()
+        .find((m) => m.type.name === AIP_MARK) ?? null;
+      const zoneAttrs = {
+        zoneId,
+        instruction: patch.instruction || existingAttrs.instruction || '',
+        phase: patch.phase || 'generated',
+        color:
+          typeof existingAttrs.color === 'number' ? existingAttrs.color : zoneColorIndex(zoneId),
+        ts: patch.ts,
+      };
+      const marks = [];
+      if (aiMarkType) {
+        marks.push(
+          existingAi ??
+            aiMarkType.create({
+              agent: 'background',
+              action: patch.reason === 'manual' ? 'zone.edit' : 'zone.generate',
+              ts: patch.ts,
+            })
+        );
+      }
+      marks.push(zoneMarkType.create(zoneAttrs));
+      const tr = editor.state.tr.replaceWith(
+        range.from,
+        range.to,
+        editor.state.schema.text(patch.text, marks)
+      );
+      editor.view.dispatch(tr);
+      notifyEditorChange(editor);
+    }
+  }, [editor, zonePatches, notifyEditorChange]);
 
   // Scroll/focus requested outline heading inside TipTap
   useEffect(() => {
@@ -228,7 +336,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
           if (
             mark.type.name !== AIP_MARK &&
             mark.type.name !== PASTED_MARK &&
-            mark.type.name !== REFRAMED_MARK
+            mark.type.name !== REFRAMED_MARK &&
+            mark.type.name !== ZONE_MARK
           ) {
             tr = tr.removeMark(pos, pos + node.nodeSize, mark);
           }
@@ -244,7 +353,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const saveLabel = saveState === 'saving' ? 'Saving...' : saveState === 'error' ? 'Offline' : 'Saved';
 
   return (
-    <div className="hws-main">
+    <div className="hws-main" data-assistant-open={assistantPanelOpen ? 'true' : undefined}>
       <StudioToolbar
         editor={editor}
         editorId={editorId}
@@ -356,6 +465,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
 
         <EditorContent editor={editor} />
       </div>
+      {floatingPanel}
     </div>
   );
 };

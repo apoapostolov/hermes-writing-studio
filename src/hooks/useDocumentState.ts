@@ -81,6 +81,7 @@ export function useDocumentState() {
   const [backendOnline, setBackendOnline] = useState(true);
   const [saveState, setSaveState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
   const [statusMessage, setStatusMessage] = useState('');
+  const [savedTick, setSavedTick] = useState(0);
 
   const saveTimerRef = useRef<number | null>(null);
   const savingRef = useRef(false);
@@ -203,6 +204,7 @@ export function useDocumentState() {
         setUserEditedBlocks(res.document.userEditedBlocks ?? []);
         setBackendOnline(true);
         setSaveState('saved');
+        setSavedTick((t) => t + 1);
         if (res.restoredAiMarks) {
           setContent(res.document.content);
           setStatusMessage('AI provenance marks restored.');
@@ -390,6 +392,7 @@ export function useDocumentState() {
     backendOnline,
     saveState,
     statusMessage,
+    savedTick,
     setStatusMessage,
     setOutline,
     refreshListAndContext,
