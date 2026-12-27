@@ -248,18 +248,6 @@ class StudioStorage:
                     updated_epoch REAL NOT NULL
                 );
 
-                CREATE TABLE IF NOT EXISTS doc_handoff_notes (
-                    id TEXT PRIMARY KEY,
-                    doc_id TEXT NOT NULL,
-                    author TEXT NOT NULL,
-                    kind TEXT NOT NULL,
-                    note TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    FOREIGN KEY (doc_id) REFERENCES documents (id) ON DELETE CASCADE
-                );
-
-                CREATE INDEX IF NOT EXISTS idx_handoff_doc ON doc_handoff_notes (doc_id, created_at);
-
                 CREATE TABLE IF NOT EXISTS zone_state (
                     zone_id TEXT PRIMARY KEY,
                     doc_id TEXT NOT NULL,
@@ -716,46 +704,6 @@ class StudioStorage:
             return None
         return data
 
-    # --- Cross-Agent Document Handoff Notes ---
-
-    def add_handoff_note(
-        self,
-        doc_id: str,
-        author: str,
-        note: str,
-        kind: str = "handoff",
-    ) -> dict[str, Any]:
-        entry_id = f"note_{uuid.uuid4().hex[:12]}"
-        now = _utc_now()
-        clean_note = (note or "").strip()[:1500]
-        clean_kind = (kind or "handoff").strip() or "handoff"
-        clean_author = (author or "user").strip() or "user"
-        with self._lock:
-            self.conn.execute(
-                """
-                INSERT INTO doc_handoff_notes (id, doc_id, author, kind, note, created_at)
-                VALUES (?, ?, ?, ?, ?, ?)
-                """,
-                (entry_id, doc_id, clean_author, clean_kind, clean_note, now),
-            )
-            self.conn.commit()
-        return {
-            "id": entry_id,
-            "doc_id": doc_id,
-            "author": clean_author,
-            "kind": clean_kind,
-            "note": clean_note,
-            "created_at": now,
-        }
-
-    def get_handoff_notes(self, doc_id: str, limit: int = 12) -> list[dict[str, Any]]:
-        with self._lock:
-            rows = self.conn.execute(
-                "SELECT * FROM doc_handoff_notes WHERE doc_id = ? ORDER BY created_at DESC LIMIT ?",
-                (doc_id, limit),
-            ).fetchall()
-        return [dict(r) for r in reversed(rows)]
-
     # --- Inline AI Zones & Generation History ---
 
     def _zone_public(self, row: dict[str, Any]) -> dict[str, Any]:
@@ -1143,9 +1091,6 @@ class StudioStorage:
             appr_row = self.conn.execute(
                 "SELECT SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending, COUNT(*) AS total FROM pending_approvals"
             ).fetchone()
-            note_row = self.conn.execute(
-                "SELECT COUNT(*) AS cnt, COALESCE(MAX(created_at), '') AS latest FROM doc_handoff_notes"
-            ).fetchone()
             dic_row = self.conn.execute(
                 "SELECT COUNT(*) AS cnt FROM dictation_corpus"
             ).fetchone()
@@ -1156,8 +1101,6 @@ class StudioStorage:
                 str(audit_row["max_idx"] if audit_row else 0),
                 str(appr_row["pending"] if appr_row and appr_row["pending"] is not None else 0),
                 str(appr_row["total"] if appr_row else 0),
-                str(note_row["cnt"] if note_row else 0),
-                str(note_row["latest"] if note_row else ""),
                 str(dic_row["cnt"] if dic_row else 0),
             ]
         )

@@ -3,7 +3,7 @@
 Exposes the agent tools (`writing_studio_*`) and the `pre_llm_call` context-injection
 hook so the active Hermes agent can inspect and co-write inside the live Writing Studio
 canvas while preserving human edits and enforcing AIP/0.1 provenance. Data is per
-profile; handoff context crosses profiles only when the `shared_profiles` setting is on.
+profile; live focus context crosses profiles only when the `shared_profiles` setting is on.
 """
 
 from __future__ import annotations
@@ -85,7 +85,7 @@ def _clip(text: str, max_len: int) -> str:
 
 
 def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
-    """Inject live Writing Studio canvas & cross-agent handoff state on each turn.
+    """Inject live Writing Studio canvas state on each turn.
 
     Returns ``None`` whenever Writing Studio has not sent a focus heartbeat
     within the last 90 seconds so unrelated chats incur zero prompt overhead.
@@ -109,7 +109,6 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             stats = provenance_stats(doc_node)
             outline = extract_outline(doc_node)
             dictations = storage.get_dictation_texts(doc_id)[-4:]
-            handoff_notes = storage.get_handoff_notes(doc_id, limit=6)
             pending = storage.get_pending_approvals(doc_id)
             audits = storage.get_audit_entries(doc_id, limit=5)
             pasted_part = f", {stats.get('pastedWords', 0)} pasted ({stats.get('pastedPercent', 0)}%)" if stats.get("pastedWords") else ""
@@ -138,11 +137,6 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
                 for item in dictations:
                     lines.append(f'- "{_clip(item, 180)}"')
 
-            if handoff_notes:
-                lines.append("Shared cross-agent handoff notes:")
-                for n in handoff_notes:
-                    lines.append(f"- [{n.get('author', 'user')} | {n.get('kind', 'handoff')}] {_clip(str(n.get('note') or ''), 200)}")
-
             recent_actions = [
                 a for a in audits if a.get("action") in ("doc.insert", "doc.replace", "doc.edit", "doc.dictation", "doc.version")
             ][:4]
@@ -156,7 +150,6 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             lines.append(
                 "Tools: use `writing_studio_read` before editing to get exact block IDs & prose; "
                 "`writing_studio_insert` / `writing_studio_replace` to edit safely under AIP/0.1; "
-                "and `writing_studio_add_handoff_note` after major edits so any next agent you switch to has continuity "
                 '(if tools are deferred in Tier-1, discover them with `tool_search` for `"writing_studio"`). '
                 "Do NOT use computer_use/screenshots to read Writing Studio."
             )
@@ -207,7 +200,6 @@ def handle_get_active(args: dict[str, Any], **_kw: Any) -> str:
                     "outline": extract_outline(doc_node),
                     "pendingApprovalsCount": len(storage.get_pending_approvals(doc_id)),
                     "dictationCount": len(storage.get_dictation_texts(doc_id)),
-                    "handoffNotes": storage.get_handoff_notes(doc_id, limit=8),
                 },
             }
         )
@@ -252,7 +244,6 @@ def handle_read(args: dict[str, Any], **_kw: Any) -> str:
             return _json_err(str(res.get("error") or "Unable to read document"))
         data = dict(res.get("data") or {})
         data["dictatedIdeas"] = storage.get_dictation_texts(doc_id)[-10:]
-        data["handoffNotes"] = storage.get_handoff_notes(doc_id, limit=10)
         data["pendingApprovals"] = storage.get_pending_approvals(doc_id)
         focus = storage.get_focus(max_age_seconds=300.0)
         if focus and focus.get("doc_id") == doc_id and focus.get("selection_text"):
@@ -311,9 +302,6 @@ def _execute_write_action(action: str, args: dict[str, Any]) -> str:
             params["targetBlockId"] = target_block_id
 
         res = bridge.execute_action(action, params, agent)
-        handoff_note = str(args.get("handoff_note") or "").strip()
-        if res.get("ok") and handoff_note:
-            storage.add_handoff_note(doc_id, agent, handoff_note, kind="handoff")
         return json.dumps(
             _compact_write_response(res, target_block_id=target_block_id),
             ensure_ascii=False,
@@ -363,10 +351,6 @@ def handle_replace(args: dict[str, Any], **_kw: Any) -> str:
                         entry[k] = res[k]
                 results.append(entry)
 
-            handoff_note = str(args.get("handoff_note") or "").strip()
-            if results and any(r.get("ok") for r in results) and handoff_note:
-                storage.add_handoff_note(doc_id, agent, handoff_note, kind="handoff")
-
             return json.dumps(
                 {
                     "ok": all_ok,
@@ -396,9 +380,6 @@ def handle_create_document(args: dict[str, Any], **_kw: Any) -> str:
         storage.append_audit_log("doc.create", agent, doc_id, "allowed", {"title": row["title"]})
         if focus:
             storage.set_focus(doc_id, row["title"], mode="pane", active_profile=agent)
-        brief = str(args.get("brief") or "").strip()
-        if brief:
-            storage.add_handoff_note(doc_id, agent, brief, kind="brief")
         return _json_ok(
             {
                 "document": {
@@ -411,33 +392,15 @@ def handle_create_document(args: dict[str, Any], **_kw: Any) -> str:
         )
 
 
-def handle_add_handoff_note(args: dict[str, Any], **_kw: Any) -> str:
-    note = str(args.get("note") or "").strip()
-    if not note:
-        return _json_err("note is required")
-    kind = str(args.get("kind") or "handoff").strip().lower()
-    if kind not in ("brief", "handoff", "decision"):
-        kind = "handoff"
-    agent = active_agent_name()
-    with _open_runtime() as (storage, authority, _bridge):
-        doc_id = _resolve_target_doc_id(storage, args.get("doc_id"))
-        if not doc_id:
-            return _json_err("No active document found in Writing Studio.")
-        authority.get_or_create_document(doc_id)
-        entry = storage.add_handoff_note(doc_id, agent, note, kind=kind)
-        storage.append_audit_log("doc.handoff", agent, doc_id, "allowed", {"kind": kind, "noteId": entry["id"]})
-        return _json_ok({"entry": entry})
-
-
 # --- Tool Specifications ---
 
 TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
     (
         "writing_studio_get_active",
-        "Inspect the currently open document, selection, outline, and cross-agent handoff notes in Hermes Desktop's Writing Studio.",
+        "Inspect the currently open document, selection, outline, and live Writing Studio context.",
         {
             "name": "writing_studio_get_active",
-            "description": "Get metadata, outline, active text selection, stats, and shared handoff notes for the currently open Writing Studio draft.",
+            "description": "Get metadata, outline, active text selection, and stats for the currently open Writing Studio draft.",
             "parameters": {"type": "object", "properties": {}, "required": []},
         },
         handle_get_active,
@@ -456,10 +419,10 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
     ),
     (
         "writing_studio_read",
-        "Read the full structured blocks (with block IDs for targeted edits), dictated human ideas, and handoff notes of a Writing Studio document.",
+        "Read the full structured blocks (with block IDs for targeted edits) and dictated human ideas of a Writing Studio document.",
         {
             "name": "writing_studio_read",
-            "description": "Read full blocks, block IDs, human dictated corpus, and handoff notes for a document (defaults to the active open draft).",
+            "description": "Read full blocks, block IDs, and the human dictated corpus for a document (defaults to the active open draft).",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -488,10 +451,6 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
                     "target_block_id": {
                         "type": "string",
                         "description": "Optional block ID (e.g. 'blk_...') after which to insert. Omit to append to the end.",
-                    },
-                    "handoff_note": {
-                        "type": "string",
-                        "description": "Optional concise handoff note summarizing what was changed for future agents.",
                     },
                 },
                 "required": ["text"],
@@ -527,10 +486,6 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
                         },
                     },
                     "doc_id": {"type": "string", "description": "Optional document ID (defaults to active draft)."},
-                    "handoff_note": {
-                        "type": "string",
-                        "description": "Optional concise handoff note summarizing the replacement for future agents.",
-                    },
                 },
                 "required": [],
             },
@@ -543,13 +498,12 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
         "Create a new draft in the shared Writing Studio workspace and optionally focus it on screen.",
         {
             "name": "writing_studio_create_document",
-            "description": "Create a new Writing Studio document and optionally record an initial shared editorial brief.",
+            "description": "Create a new Writing Studio document and optionally focus it on screen.",
             "parameters": {
                 "type": "object",
                 "properties": {
                     "title": {"type": "string", "description": "Title of the new draft."},
                     "doc_id": {"type": "string", "description": "Optional explicit document ID."},
-                    "brief": {"type": "string", "description": "Optional editorial brief shared across all agents."},
                     "focus": {"type": "boolean", "description": "Whether to focus this new document (default true)."},
                 },
                 "required": ["title"],
@@ -557,28 +511,5 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
         },
         handle_create_document,
         "\U0001f4dd",
-    ),
-    (
-        "writing_studio_add_handoff_note",
-        "Record a shared editorial brief, decision, or handoff note on the document so any agent switched to later has full continuity.",
-        {
-            "name": "writing_studio_add_handoff_note",
-            "description": "Append a shared editorial brief, decision, or handoff note attached to the Writing Studio document.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "note": {"type": "string", "description": "Concise editorial brief, decision, or handoff note."},
-                    "kind": {
-                        "type": "string",
-                        "enum": ["brief", "handoff", "decision"],
-                        "description": "Note category (default 'handoff').",
-                    },
-                    "doc_id": {"type": "string", "description": "Optional document ID (defaults to active draft)."},
-                },
-                "required": ["note"],
-            },
-        },
-        handle_add_handoff_note,
-        "\U0001f4cc",
     ),
 ]

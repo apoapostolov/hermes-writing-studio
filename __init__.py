@@ -6,7 +6,7 @@ Registers:
   isolated per Hermes profile; sharing across profiles is an opt-in plugin setting
   (`shared_profiles`, default off).
 - The `pre_llm_call` live context hook so the active agent sees the open Writing Studio
-  draft, selection, dictated ideas and handoff notes for its own profile.
+  draft, selection and dictated ideas for its own profile.
 - The bundled `writing-studio` skill (`skills/writing-studio/SKILL.md`).
 
 REST and WebSocket endpoints for the Hermes Desktop canvas live in
@@ -51,7 +51,7 @@ def register(ctx: Any) -> None:
             path=_SKILL_MD,
             description=(
                 "Live co-writing inside Hermes Desktop's Writing Studio with AIP/0.1 "
-                "provenance and handoff notes between agents."
+                "provenance and human-first editing controls."
             ),
         )
 

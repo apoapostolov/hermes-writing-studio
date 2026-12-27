@@ -230,12 +230,6 @@ class FocusBody(BaseModel):
     activeProfile: str = ""
 
 
-class HandoffNoteBody(BaseModel):
-    note: str
-    kind: str = "handoff"
-    author: str = "user"
-
-
 class ZoneGenerateBody(BaseModel):
     instruction: str
     paragraphText: str = ""
@@ -402,7 +396,6 @@ def get_document(doc_id: str):
         "outline": extract_outline(doc_node),
         "pendingApprovals": storage.get_pending_approvals(doc_id),
         "dictationCount": len(storage.get_dictation_texts(doc_id)),
-        "handoffNotes": storage.get_handoff_notes(doc_id, limit=12),
         "zones": storage.list_zones(doc_id),
     }
 
@@ -476,29 +469,6 @@ def execute_agent_action(doc_id: str, payload: ActionBody):
     elif result.get("requires_approval"):
         _broadcast_event({"type": "approval_updated", "docId": doc_id, "approvalId": result.get("approvalId")})
     return result
-
-
-@router.get("/documents/{doc_id}/handoff")
-def list_handoff_notes(doc_id: str):
-    storage, _, _ = _runtime()
-    return {"notes": storage.get_handoff_notes(doc_id, limit=20)}
-
-
-@router.post("/documents/{doc_id}/handoff")
-def create_handoff_note(doc_id: str, payload: HandoffNoteBody):
-    note = (payload.note or "").strip()
-    if not note:
-        raise HTTPException(status_code=400, detail="note is required")
-    kind = payload.kind.strip().lower()
-    if kind not in ("brief", "handoff", "decision"):
-        kind = "handoff"
-    author = (payload.author or "user").strip() or "user"
-    storage, authority, _ = _runtime()
-    authority.get_or_create_document(doc_id)
-    entry = storage.add_handoff_note(doc_id, author=author, note=note, kind=kind)
-    storage.append_audit_log("doc.handoff", author, doc_id, "allowed", {"kind": kind, "noteId": entry["id"]})
-    _broadcast_event({"type": "handoff_updated", "docId": doc_id})
-    return {"ok": True, "entry": entry}
 
 
 @router.get("/documents/{doc_id}/approvals")

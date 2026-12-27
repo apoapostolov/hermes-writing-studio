@@ -30,15 +30,6 @@ export interface PendingApproval {
   resolved_at: string | null;
 }
 
-export interface HandoffNote {
-  id: string;
-  doc_id: string;
-  author: string;
-  kind: string;
-  note: string;
-  created_at: string;
-}
-
 export interface ZoneGeneration {
   id: string;
   zoneId: string;
@@ -107,7 +98,6 @@ export interface DocumentPayload {
   outline: OutlineItem[];
   pendingApprovals: PendingApproval[];
   dictationCount: number;
-  handoffNotes?: HandoffNote[];
   zones?: ZoneRecord[];
 }
 
@@ -308,15 +298,6 @@ export const sendStudioFocus = (payload: {
 export const clearStudioFocus = () =>
   studioRest<{ ok: boolean }>('/focus', {
     method: 'DELETE',
-  });
-
-export const fetchHandoff = (docId: string) =>
-  studioRest<{ notes: HandoffNote[] }>(`/documents/${encodeURIComponent(docId)}/handoff`);
-
-export const addHandoffNote = (docId: string, note: string, kind: 'brief' | 'handoff' | 'decision' = 'handoff', author = 'user') =>
-  studioRest<{ ok: boolean; entry: HandoffNote }>(`/documents/${encodeURIComponent(docId)}/handoff`, {
-    method: 'POST',
-    body: { note, kind, author },
   });
 
 // --- Inline AI zones & background prompts ---

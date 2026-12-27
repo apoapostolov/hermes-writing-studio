@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { atom, host, useValue } from '@hermes/plugin-sdk';
 import {
-  addHandoffNote,
   createDocument,
   deleteDocument,
   fetchDocument,
@@ -13,7 +12,6 @@ import {
   runAgentAction,
   saveDocument,
   type ActionResponse,
-  type HandoffNote,
   type HermesContextPayload,
   type PendingApproval,
   type StudioDocSummary,
@@ -74,7 +72,6 @@ export function useDocumentState() {
   const [outline, setOutline] = useState<OutlineItem[]>([]);
   const [stats, setStats] = useState<ProvenanceStats>($activeStats.get());
   const [pendingApprovals, setPendingApprovals] = useState<PendingApproval[]>([]);
-  const [handoffNotes, setHandoffNotes] = useState<HandoffNote[]>([]);
   const [dictationCount, setDictationCount] = useState(0);
   const [userEditedBlocks, setUserEditedBlocks] = useState<string[]>([]);
   const [context, setContext] = useState<HermesContextPayload | null>(null);
@@ -119,7 +116,6 @@ export function useDocumentState() {
     const nextSig = JSON.stringify({
       u: res.document.updated_at,
       p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
-      h: (res.handoffNotes ?? []).map((n) => n.id),
       d: res.dictationCount ?? 0,
     });
     if (nextSig === docSignatureRef.current) {
@@ -132,7 +128,6 @@ export function useDocumentState() {
     $activeStats.set(res.stats);
     setOutline(res.outline);
     setPendingApprovals(res.pendingApprovals ?? []);
-    setHandoffNotes(res.handoffNotes ?? []);
     setDictationCount(res.dictationCount ?? 0);
     setUserEditedBlocks(res.document.userEditedBlocks ?? []);
   }, []);
@@ -159,7 +154,6 @@ export function useDocumentState() {
           setContent(EMPTY_DOC);
           setDictationCount(0);
         }
-        setHandoffNotes([]);
       }
     },
     [applyFetchedDoc]
@@ -193,14 +187,12 @@ export function useDocumentState() {
         docSignatureRef.current = JSON.stringify({
           u: res.document.updated_at,
           p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
-          h: (res.handoffNotes ?? handoffNotes).map((n) => n.id),
           d: res.dictationCount ?? dictationCount,
         });
         setStats(res.stats);
         $activeStats.set(res.stats);
         setOutline(res.outline);
         setPendingApprovals(res.pendingApprovals ?? []);
-        if (res.handoffNotes) setHandoffNotes(res.handoffNotes);
         setUserEditedBlocks(res.document.userEditedBlocks ?? []);
         setBackendOnline(true);
         setSaveState('saved');
@@ -230,7 +222,7 @@ export function useDocumentState() {
         savingRef.current = false;
       }
     },
-    [dictationCount, docId, handoffNotes]
+    [dictationCount, docId]
   );
 
   const scheduleSave = useCallback(
@@ -359,17 +351,6 @@ export function useDocumentState() {
     [docId, loadDoc]
   );
 
-  const handleAddHandoffNote = useCallback(
-    async (note: string, kind: 'brief' | 'handoff' | 'decision' = 'brief') => {
-      const trimmed = note.trim();
-      if (!trimmed) return;
-      const res = await addHandoffNote(docId, trimmed, kind, 'user');
-      setHandoffNotes((prev) => [...prev, res.entry]);
-      setStatusMessage('Pinned shared editorial note across agents.');
-    },
-    [docId]
-  );
-
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
@@ -385,7 +366,6 @@ export function useDocumentState() {
     outline,
     stats,
     pendingApprovals,
-    handoffNotes,
     dictationCount,
     userEditedBlocks,
     context,
@@ -407,6 +387,5 @@ export function useDocumentState() {
     handleDictationRecorded,
     handleAgentAction,
     handleResolveApproval,
-    handleAddHandoffNote,
   };
 }

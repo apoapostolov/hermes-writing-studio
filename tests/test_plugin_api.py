@@ -420,13 +420,13 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         register(fake)
         self.assertIn("writing_studio_read", fake.tools)
         self.assertIn("writing_studio_insert", fake.tools)
-        self.assertIn("writing_studio_add_handoff_note", fake.tools)
-        self.assertEqual(len(fake.tools), 7)
+        self.assertNotIn("writing_studio_add_handoff_note", fake.tools)
+        self.assertEqual(len(fake.tools), 6)
         self.assertIn("pre_llm_call", fake.hooks)
         self.assertIn("writing-studio", fake.skills)
 
     @needs_yaml_parser
-    def test_focus_handoff_and_cross_agent_switch_context(self) -> None:
+    def test_focus_and_cross_agent_switch_context(self) -> None:
         from dashboard import agent_bridge
 
         doc_id = "doc_switch"
@@ -455,13 +455,12 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         for profile in ("noctowl", "alakazam"):
             _write_plugin_settings(self.hermes_home / "profiles" / profile, db_path=str(self.db_path))
 
-        # First agent (noctowl) inserts prose and leaves a handoff note
+        # First agent (noctowl) inserts prose
         os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "noctowl")
         insert_res = json.loads(
             agent_bridge.handle_insert(
                 {
                     "text": "Moreover, decoupled storage allows seamless handoffs across specialized personas.",
-                    "handoff_note": "Added opening transition; next pass should tighten conclusion.",
                 }
             )
         )
@@ -475,7 +474,7 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         self.assertIsNone(agent_bridge.on_pre_llm_call(user_message="Continue this draft."))
         os.environ.pop("WRITING_STUDIO_SHARED_PROFILES", None)
 
-        # When both profiles opt in via the shared_profiles plugin setting, the second gets handoff context
+        # When both profiles opt in via the shared_profiles plugin setting, the second gets live context
         for profile in ("noctowl", "alakazam"):
             _write_plugin_settings(self.hermes_home / "profiles" / profile, shared_profiles=True, db_path=str(self.db_path))
         try:
@@ -498,7 +497,6 @@ class TestWritingStudioPluginApi(unittest.TestCase):
             agent_bridge.handle_insert(
                 {
                     "text": "Moreover, decoupled storage allows seamless handoffs across specialized personas.",
-                    "handoff_note": "Added opening transition; next pass should tighten conclusion.",
                 }
             )
             os.environ["HERMES_HOME"] = str(self.hermes_home / "profiles" / "alakazam")
@@ -509,12 +507,14 @@ class TestWritingStudioPluginApi(unittest.TestCase):
             self.assertIn("On Agent Memory", ctx_text)
             self.assertIn('Selected passage in editor: "Shared document context"', ctx_text)
             self.assertIn("Shared document context replaces fragile single-bot history.", ctx_text)
-            self.assertIn("[noctowl | handoff] Added opening transition", ctx_text)
+            self.assertNotIn("Shared cross-agent handoff notes", ctx_text)
+            self.assertNotIn("writing_studio_add_handoff_note", ctx_text)
 
-            # Tool read works for second agent with block IDs intact
+            # Tool read works for second agent with block IDs intact and no handoff payload
             read_res = json.loads(agent_bridge.handle_read({}))
             self.assertTrue(read_res["ok"])
             self.assertEqual(read_res["id"], doc_id)
+            self.assertNotIn("handoffNotes", read_res)
             self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
 
             # Batch replace updates multiple blocks in one compact call without returning full document JSON
@@ -526,7 +526,6 @@ class TestWritingStudioPluginApi(unittest.TestCase):
                             {"target_block_id": target_ids[0], "text": "Shared document context replaces fragile single-bot history cleanly."},
                             {"target_block_id": target_ids[1], "text": "Moreover, decoupled storage lets specialized personas hand off effortlessly."},
                         ],
-                        "handoff_note": "Batch-tightened two paragraphs in one pass.",
                     }
                 )
             )
@@ -681,6 +680,27 @@ class TestWritingStudioPluginApi(unittest.TestCase):
         out.mkdir()
         self.assertEqual(self._export(str(out / "draft.md"), fmt="html").status_code, 400)
         self.assertEqual(self._export(str(out / "draft.html"), fmt="html").status_code, 200)
+
+    def test_handoff_note_tool_hook_routes_are_removed(self) -> None:
+        doc_id = "doc_no_handoff"
+        self.client.post("/api/plugins/writing-studio/documents", json={"id": doc_id, "title": "No Handoffs"})
+        self.assertEqual(
+            self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}/handoff").status_code, 404
+        )
+        self.assertEqual(
+            self.client.post(
+                f"/api/plugins/writing-studio/documents/{doc_id}/handoff",
+                json={"note": "should not exist", "kind": "brief"},
+            ).status_code,
+            404,
+        )
+        payload = self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}").json()
+        self.assertNotIn("handoffNotes", payload)
+        from dashboard import agent_bridge
+
+        tool_names = [name for name, *_ in agent_bridge.TOOL_SPECS]
+        self.assertNotIn("writing_studio_add_handoff_note", tool_names)
+        self.assertEqual(len(tool_names), 6)
 
 if __name__ == "__main__":
     unittest.main()

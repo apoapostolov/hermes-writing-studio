@@ -27,6 +27,5 @@ provides_tools:
   - writing_studio_insert
   - writing_studio_replace
   - writing_studio_create_document
-  - writing_studio_add_handoff_note
 provides_hooks:
   - pre_llm_call
