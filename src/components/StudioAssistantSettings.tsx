@@ -94,6 +94,7 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
   const [memoryEdited, setMemoryEdited] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState('');
   const [localNotice, setLocalNotice] = useState('');
+  const [commandCopied, setCommandCopied] = useState(false);
 
   useEffect(() => {
     const request = (host as unknown as { request?: (method: string, params: Record<string, unknown>) => Promise<unknown> }).request;
@@ -345,12 +346,29 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
         </label>
       </div>
       {config?.routeCapabilities && (!config.routeCapabilities.provider || !config.routeCapabilities.model) && (
-        <p className="hws-assistant-hint" data-testid="route-capability-hint">
-          Provider/model routing needs host override consent; until granted, generations fall back to the active
-          route. Grant <strong>llm.provider_override</strong> and <strong>llm.model_override</strong> in Hermes
-          Settings → Plugins → Writing Studio capabilities. Thinking maps to a plugin task and applies without that
-          grant.
-        </p>
+        <div className="hws-assistant-hint" data-testid="route-capability-hint">
+          <span>
+            Provider/model routing is off because Hermes has not granted override consent. In a terminal run{' '}
+            <code>hermes plugins enable writing-studio</code> and approve the provider/model prompts (check with{' '}
+            <code>hermes plugins capabilities writing-studio</code>). Until granted, generations use the active route.
+            Thinking maps to a plugin task and applies without that grant.
+          </span>
+          <button
+            type="button"
+            className="hws-assistant-link"
+            onClick={() => {
+              void navigator.clipboard
+                ?.writeText('hermes plugins enable writing-studio')
+                .then(() => {
+                  setCommandCopied(true);
+                  window.setTimeout(() => setCommandCopied(false), 2000);
+                })
+                .catch(() => undefined);
+            }}
+          >
+            {commandCopied ? 'Copied' : 'Copy command'}
+          </button>
+        </div>
       )}
 
       <div className="hws-assistant-block">
