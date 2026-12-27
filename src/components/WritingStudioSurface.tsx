@@ -201,7 +201,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
   };
 
   return (
-    <div className="hws-root">
+    <div className="hws-root" data-mode={mode}>
       <header className="hws-header">
         <div className="hws-header-left">
           <label htmlFor={docSelectId} className="hws-visually-hidden">

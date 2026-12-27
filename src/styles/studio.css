@@ -33,12 +33,23 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  max-height: 100vh;
+  max-height: 100dvh;
   min-height: 0;
   width: 100%;
   background: var(--hws-bg);
   color: var(--hws-fg);
   font-family: var(--hws-font-sans);
   overflow: hidden;
+  overscroll-behavior: none;
+}
+
+/* The page route must stay bounded to its own canvas: no global page/sidebar scroll
+   below the Writing Studio surface. */
+.hws-root[data-mode="page"] {
+  height: 100%;
+  max-height: 100vh;
+  max-height: 100dvh;
 }
 
 .hws-root :where(button, a, input, select, textarea, summary):focus-visible {
@@ -199,6 +210,7 @@
   flex: 1;
   min-height: 0;
   overflow: hidden;
+  overscroll-behavior: contain;
 }
 
 .hws-main {
@@ -335,6 +347,7 @@
   flex: 1;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 2rem 1.75rem 4rem;
 }
 
@@ -607,6 +620,7 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+  overscroll-behavior: contain;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--hws-fg-muted) 34%, transparent) transparent;
 }
@@ -627,10 +641,20 @@
 }
 
 .hws-rail-prompt-actions {
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 0.4rem;
   margin-top: 0.65rem;
+}
+
+.hws-rail-prompt-actions .hws-btn {
+  width: 100%;
+  min-width: 0;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+  padding-inline: 0.35rem;
+  font-size: 0.72rem;
 }
 
 /* Studio Assistant form (route, template, special memory file) */

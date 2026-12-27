@@ -38,6 +38,9 @@ export function bumpStudioSync(): void {
 }
 
 const LOCAL_DOCS_KEY = 'localDocs.v1';
+// Auto-save only after a relaxed typing pause. Shorter windows fire mid-typing and the
+// resulting save/broadcast churn can reload an older document snapshot over fresh keystrokes.
+const AUTOSAVE_IDLE_MS = 2200;
 
 interface LocalDocRecord {
   id: string;
@@ -87,6 +90,14 @@ export function useDocumentState() {
   titleRef.current = title;
   const contentRef = useRef(content);
   contentRef.current = content;
+  const docIdRef = useRef(docId);
+  docIdRef.current = docId;
+  const pendingSaveRef = useRef<{
+    title: string;
+    content: Record<string, unknown>;
+    at: number;
+  } | null>(null);
+  const flushSaveRef = useRef<() => Promise<void>>(async () => {});
 
   const refreshListAndContext = useCallback(async () => {
     try {
@@ -134,7 +145,10 @@ export function useDocumentState() {
     async (id: string, onlyIfChanged = false) => {
       try {
         const res = await fetchDocument(id);
-        if (onlyIfChanged && (saveTimerRef.current !== null || savingRef.current)) {
+        if (
+          onlyIfChanged &&
+          (saveTimerRef.current !== null || savingRef.current || pendingSaveRef.current)
+        ) {
           return;
         }
         applyFetchedDoc(res);
@@ -162,26 +176,47 @@ export function useDocumentState() {
   }, [refreshListAndContext, syncTick]);
 
   useEffect(() => {
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    pendingSaveRef.current = null;
     docSignatureRef.current = '';
     void loadDoc(docId);
-  }, [docId, loadDoc, syncTick]);
+  }, [docId, loadDoc]);
+
+  // Live sync from other clients/agents: never clobber local typing while a debounced
+  // save is pending or in flight. The next save publishes the latest local snapshot.
+  useEffect(() => {
+    if (!syncTick) return;
+    if (saveTimerRef.current !== null || savingRef.current || pendingSaveRef.current) return;
+    docSignatureRef.current = '';
+    void loadDoc(docId);
+  }, [syncTick, docId, loadDoc]);
 
   // Background poll ensures out-of-process agent edits sync live across profiles
   useEffect(() => {
     const timer = window.setInterval(() => {
       if (document.visibilityState !== 'visible') return;
-      if (saveTimerRef.current !== null || savingRef.current) return;
+      if (saveTimerRef.current !== null || savingRef.current || pendingSaveRef.current) return;
       void loadDoc(docId, true);
     }, 3000);
     return () => window.clearInterval(timer);
   }, [docId, loadDoc]);
 
-  const persistNow = useCallback(
-    async (nextTitle: string, nextContent: Record<string, unknown>) => {
-      savingRef.current = true;
-      setSaveState('saving');
-      try {
-        const res = await saveDocument(docId, nextTitle, nextContent);
+  const flushPendingSave = useCallback(async () => {
+    if (savingRef.current) return;
+    const snapshot = pendingSaveRef.current;
+    if (!snapshot) return;
+    pendingSaveRef.current = null;
+    const targetDocId = docIdRef.current;
+    savingRef.current = true;
+    setSaveState('saving');
+    try {
+      const res = await saveDocument(targetDocId, snapshot.title, snapshot.content);
+      if (docIdRef.current !== targetDocId) return;
+      const stillDirty = pendingSaveRef.current !== null || saveTimerRef.current !== null;
+      if (!stillDirty) {
         docSignatureRef.current = JSON.stringify({
           u: res.document.updated_at,
           p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
@@ -193,46 +228,64 @@ export function useDocumentState() {
         setUserEditedBlocks(res.document.userEditedBlocks ?? []);
         setBackendOnline(true);
         setSaveState('saved');
-        setSavedTick((t) => t + 1);
         if (res.restoredAiMarks) {
           setContent(res.document.content);
           setStatusMessage('AI provenance marks restored.');
         }
         writeLocalDoc({
-          id: docId,
-          title: nextTitle,
+          id: targetDocId,
+          title: snapshot.title,
           content: res.document.content,
           updated_at: res.document.updated_at,
-          dictations: readLocalDocs()[docId]?.dictations ?? [],
+          dictations: readLocalDocs()[targetDocId]?.dictations ?? [],
         });
-      } catch {
-        setBackendOnline(false);
-        writeLocalDoc({
-          id: docId,
-          title: nextTitle,
-          content: nextContent,
-          updated_at: new Date().toISOString(),
-          dictations: readLocalDocs()[docId]?.dictations ?? [],
-        });
-        setSaveState('saved');
-      } finally {
-        savingRef.current = false;
+        setSavedTick((t) => t + 1);
       }
-    },
-    [dictationCount, docId]
-  );
+    } catch {
+      if (docIdRef.current !== targetDocId) return;
+      setBackendOnline(false);
+      setSaveState('idle');
+      const stillDirty = pendingSaveRef.current !== null || saveTimerRef.current !== null;
+      if (!stillDirty) {
+        writeLocalDoc({
+          id: targetDocId,
+          title: snapshot.title,
+          content: snapshot.content,
+          updated_at: new Date().toISOString(),
+          dictations: readLocalDocs()[targetDocId]?.dictations ?? [],
+        });
+      }
+    } finally {
+      savingRef.current = false;
+      const pending = pendingSaveRef.current as {
+        title: string;
+        content: Record<string, unknown>;
+        at: number;
+      } | null;
+      if (docIdRef.current === targetDocId && pending !== null && saveTimerRef.current === null) {
+        const elapsed = Date.now() - pending.at;
+        const wait = Math.max(120, AUTOSAVE_IDLE_MS - elapsed);
+        saveTimerRef.current = window.setTimeout(() => {
+          saveTimerRef.current = null;
+          void flushSaveRef.current();
+        }, wait);
+      }
+    }
+  }, []);
+  flushSaveRef.current = flushPendingSave;
 
   const scheduleSave = useCallback(
     (nextTitle: string, nextContent: Record<string, unknown>) => {
-      if (saveTimerRef.current) {
+      pendingSaveRef.current = { title: nextTitle, content: nextContent, at: Date.now() };
+      if (saveTimerRef.current !== null) {
         window.clearTimeout(saveTimerRef.current);
       }
       saveTimerRef.current = window.setTimeout(() => {
         saveTimerRef.current = null;
-        void persistNow(nextTitle, nextContent);
-      }, 450);
+        void flushSaveRef.current();
+      }, AUTOSAVE_IDLE_MS);
     },
-    [persistNow]
+    []
   );
 
   const handleEditorChange = useCallback(

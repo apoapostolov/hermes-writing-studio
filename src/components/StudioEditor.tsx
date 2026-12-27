@@ -87,11 +87,18 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const zoneClickCbRef = useRef(onZoneClick);
   zoneClickCbRef.current = onZoneClick;
   const appliedZonePatchesRef = useRef<Record<string, number>>({});
+  const recentEmittedJsonRef = useRef<string[]>([]);
 
   const notifyEditorChange = useCallback(
     (ed: NonNullable<ReturnType<typeof useEditor>>) => {
       const json = ed.getJSON() as Record<string, unknown>;
       const nextStats = provenanceStats(ed.state.doc);
+      const serialized = JSON.stringify(json);
+      const recent = recentEmittedJsonRef.current;
+      if (recent[recent.length - 1] !== serialized) {
+        recent.push(serialized);
+        if (recent.length > 8) recent.shift();
+      }
       onChange(json, nextStats);
       onOutlineChange(extractOutline(ed.state.doc));
     },
@@ -209,14 +216,19 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     editor.view.updateState(newState);
   }, [editor]);
 
-  // Sync external document updates (initial load, backend restoration, agent edits)
+  // Sync external document updates (initial load, backend restoration, agent edits).
+  // While the user is typing, ignore a parent content prop that merely echoes an older
+  // local editor snapshot: a lagging render must never reset ProseMirror over fresh keys.
   useEffect(() => {
     if (!editor || !content) return;
     const cur = JSON.stringify(editor.getJSON());
     const next = JSON.stringify(content);
     if (cur !== next) {
-      editor.commands.setContent(content, { emitUpdate: false });
-      onOutlineChange(extractOutline(editor.state.doc));
+      const staleLocalEcho = editor.isFocused && recentEmittedJsonRef.current.includes(next);
+      if (!staleLocalEcho) {
+        editor.commands.setContent(content, { emitUpdate: false });
+        onOutlineChange(extractOutline(editor.state.doc));
+      }
     }
     normalizePendingZones(editor);
   }, [content, editor, onOutlineChange, normalizePendingZones]);
