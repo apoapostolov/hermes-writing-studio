@@ -6,7 +6,6 @@ import { useDocumentState } from '../hooks/useDocumentState.ts';
 import { useZones } from '../hooks/useZones.ts';
 import { ApprovalsAuditDialog } from './ApprovalsAuditDialog.tsx';
 import { ExportDialog } from './ExportDialog.tsx';
-import { FloatingPromptPanel } from './FloatingPromptPanel.tsx';
 import {
   ColumnsIcon,
   DownloadIcon,
@@ -15,7 +14,6 @@ import {
   PanelRightIcon,
   PlusIcon,
   ShieldIcon,
-  WandIcon,
 } from './Icons.tsx';
 import { NoctowlRail } from './NoctowlRail.tsx';
 import { StudioEditor, type HeadingFocusRequest } from './StudioEditor.tsx';
@@ -47,10 +45,9 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
   const [auditOpen, setAuditOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
-  const [railOpen, setRailOpen] = useState(true);
+  const [railOpen, setRailOpen] = useState(mode === 'page');
   const [selectionText, setSelectionText] = useState('');
   const [focusHeading, setFocusHeading] = useState<HeadingFocusRequest | null>(null);
-  const [panelOpen, setPanelOpen] = useState(false);
   const [focusedZoneId, setFocusedZoneId] = useState<string | null>(null);
   const [promptRuns, setPromptRuns] = useState<PromptRun[]>([]);
   const knownZoneIdsRef = useRef<Set<string>>(new Set());
@@ -115,13 +112,13 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
     const added = zoneState.zones.filter((z) => !knownZoneIdsRef.current.has(z.zoneId));
     knownZoneIdsRef.current = currentIds;
     if (added.length > 0) {
-      setPanelOpen(true);
+      setRailOpen(true);
       setFocusedZoneId(added[added.length - 1].zoneId);
     }
   }, [zoneState.zones]);
 
-  const openPanelForZone = (zoneId: string) => {
-    setPanelOpen(true);
+  const openAssistantForZone = (zoneId: string) => {
+    setRailOpen(true);
     setFocusedZoneId(zoneId);
   };
 
@@ -132,7 +129,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
   ) => {
     const prompt = instruction.trim();
     if (!prompt) return;
-    setPanelOpen(true);
+    setRailOpen(true);
     setFocusedZoneId(null);
     state.setStatusMessage(notice);
     const targetDoc = state.docId;
@@ -260,16 +257,10 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           <button
             type="button"
             className="hws-btn"
-            aria-pressed={panelOpen}
-            aria-label="Toggle Studio Assistant panel"
-            title="Toggle Studio Assistant panel"
-            onClick={() => setPanelOpen((v) => !v)}
+            aria-label="Snapshots"
+            title="Snapshots"
+            onClick={() => setVersionsOpen(true)}
           >
-            <WandIcon />
-            <span className="hws-btn-label">Assistant</span>
-          </button>
-
-          <button type="button" className="hws-btn" aria-label="Snapshots" title="Snapshots" onClick={() => setVersionsOpen(true)}>
             <HistoryIcon />
             <span className="hws-btn-label">Snapshots</span>
           </button>
@@ -284,18 +275,16 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             <span className="hws-btn-label">Export</span>
           </button>
 
-          {mode === 'page' && (
-            <button
-              type="button"
-              className="hws-btn hws-btn-icon"
-              aria-pressed={railOpen}
-              aria-label="Toggle agent & outline sidebar"
-              title="Toggle agent & outline sidebar"
-              onClick={() => setRailOpen((v) => !v)}
-            >
-              <PanelRightIcon />
-            </button>
-          )}
+          <button
+            type="button"
+            className="hws-btn hws-btn-icon"
+            aria-pressed={railOpen}
+            aria-label="Toggle agent & outline sidebar"
+            title="Toggle agent & outline sidebar"
+            onClick={() => setRailOpen((v) => !v)}
+          >
+            <PanelRightIcon />
+          </button>
 
           {mode === 'page' ? (
             <button
@@ -336,64 +325,51 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           onDictationRecorded={(t) => void state.handleDictationRecorded(t)}
           onPolishDictated={handlePolishDictated}
           zonePatches={zoneState.patches}
-          onZoneClick={openPanelForZone}
-          assistantPanelOpen={panelOpen}
-          floatingPanel={
-            <FloatingPromptPanel
-              open={panelOpen}
-              zones={zoneState.zones}
-              templates={zoneState.templates}
-              focusedZoneId={focusedZoneId}
-              onClose={() => setPanelOpen(false)}
-              onFocusZone={(zoneId) => setFocusedZoneId(zoneId)}
-              onGenerateZone={(zone) => {
-                setFocusedZoneId(zone.zoneId);
-                void zoneState.generate(zone);
-              }}
-              onGenerateAll={() => void zoneState.generateAllPending()}
-              onUndoZone={(zoneId) => {
-                setFocusedZoneId(zoneId);
-                void zoneState.undo(zoneId);
-              }}
-              onRedoZone={(zoneId) => {
-                setFocusedZoneId(zoneId);
-                void zoneState.redo(zoneId);
-              }}
-              onResetZone={(zoneId) => {
-                setFocusedZoneId(zoneId);
-                void zoneState.reset(zoneId);
-              }}
-              onEditZone={(zoneId, instruction, text) => zoneState.editText(zoneId, instruction, text)}
-              onTemplateChange={(zoneId, sizeId, styleId) => zoneState.setTemplate(zoneId, sizeId, styleId)}
-              onSelectGeneration={(zoneId, generationId) => {
-                setFocusedZoneId(zoneId);
-                void zoneState.selectGeneration(zoneId, generationId);
-              }}
-              promptRuns={promptRuns}
-              onCopyPrompt={handleCopyPrompt}
-              onInsertPrompt={handleInsertPromptResponse}
-            />
-          }
+          onZoneClick={openAssistantForZone}
         />
 
-        {mode === 'page' && railOpen && (
+        {railOpen && (
           <NoctowlRail
-            docId={state.docId}
-            content={state.content}
             outline={state.outline}
             dictationCount={state.dictationCount}
             pendingApprovals={state.pendingApprovals}
-            handoffNotes={state.handoffNotes}
             context={state.context}
             backendOnline={state.backendOnline}
-            onAgentAction={state.handleAgentAction}
             onResolveApproval={state.handleResolveApproval}
-            onAddHandoffNote={state.handleAddHandoffNote}
             onSelectHeading={(item) =>
               setFocusHeading({ id: item.id, text: item.text, seq: Date.now() })
             }
             onRunPrompt={handleRunBackgroundPrompt}
-            onStatus={state.setStatusMessage}
+            zones={zoneState.zones}
+            templates={zoneState.templates}
+            focusedZoneId={focusedZoneId}
+            promptRuns={promptRuns}
+            onFocusZone={(zoneId) => setFocusedZoneId(zoneId)}
+            onGenerateZone={(zone) => {
+              setFocusedZoneId(zone.zoneId);
+              void zoneState.generate(zone);
+            }}
+            onGenerateAll={() => void zoneState.generateAllPending()}
+            onUndoZone={(zoneId) => {
+              setFocusedZoneId(zoneId);
+              void zoneState.undo(zoneId);
+            }}
+            onRedoZone={(zoneId) => {
+              setFocusedZoneId(zoneId);
+              void zoneState.redo(zoneId);
+            }}
+            onResetZone={(zoneId) => {
+              setFocusedZoneId(zoneId);
+              void zoneState.reset(zoneId);
+            }}
+            onEditZone={(zoneId, instruction, text) => zoneState.editText(zoneId, instruction, text)}
+            onTemplateChange={(zoneId, sizeId, styleId) => zoneState.setTemplate(zoneId, sizeId, styleId)}
+            onSelectGeneration={(zoneId, generationId) => {
+              setFocusedZoneId(zoneId);
+              void zoneState.selectGeneration(zoneId, generationId);
+            }}
+            onCopyPrompt={handleCopyPrompt}
+            onInsertPrompt={handleInsertPromptResponse}
           />
         )}
       </div>

@@ -598,7 +598,8 @@
 
 /* Noctowl / Outline Rail */
 .hws-rail {
-  width: 18rem;
+  width: 23rem;
+  max-width: 46%;
   flex-shrink: 0;
   border-left: 1px solid var(--hws-border);
   background: var(--hws-sidebar-bg);
@@ -606,6 +607,8 @@
   flex-direction: column;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--hws-fg-muted) 34%, transparent) transparent;
 }
 
 .hws-rail-section {
@@ -621,6 +624,22 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.hws-rail-prompt-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  margin-top: 0.65rem;
+}
+
+.hws-assistant-blocks {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  margin-top: 0.85rem;
+  padding-top: 0.85rem;
+  border-top: 1px solid var(--hws-border);
 }
 
 .hws-outline-item {
@@ -760,7 +779,8 @@ dialog.hws-dialog::backdrop {
   }
   .hws-rail {
     width: 100%;
-    max-height: 15rem;
+    max-width: none;
+    max-height: min(42vh, 26rem);
     border-left: none;
     border-top: 1px solid var(--hws-border);
   }
@@ -910,115 +930,6 @@ dialog.hws-dialog::backdrop {
 }
 .hws-tiptap-wrap span.aiz .aip::after {
   display: none;
-}
-
-.hws-fp {
-  position: absolute;
-  top: 0.75rem;
-  right: 0.75rem;
-  bottom: 0.75rem;
-  width: min(23.5rem, calc(100% - 1.5rem));
-  z-index: 25;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  color: var(--hws-fg);
-  font-family: var(--hws-font-sans);
-  background: color-mix(in srgb, var(--hws-elevated) 94%, transparent);
-  backdrop-filter: blur(18px) saturate(1.25);
-  -webkit-backdrop-filter: blur(18px) saturate(1.25);
-  border: 1px solid var(--hws-border-strong);
-  border-radius: 14px;
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.38), 0 1px 0 rgba(255, 255, 255, 0.05) inset;
-}
-
-.hws-fp-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.6rem;
-  padding: 0.65rem 0.75rem 0.6rem 0.85rem;
-  border-bottom: 1px solid var(--hws-border);
-  background: color-mix(in srgb, var(--hws-sidebar-bg) 82%, transparent);
-  flex-shrink: 0;
-}
-
-.hws-fp-title {
-  display: flex;
-  align-items: center;
-  gap: 0.55rem;
-  min-width: 0;
-}
-
-.hws-fp-title strong {
-  display: block;
-  font-size: 0.82rem;
-  font-weight: 600;
-  line-height: 1.2;
-}
-
-.hws-fp-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 26px;
-  height: 26px;
-  border-radius: 8px;
-  color: var(--hws-primary-fg);
-  background: linear-gradient(135deg, var(--hws-primary), color-mix(in srgb, var(--hws-primary) 55%, #a78bfa));
-  flex-shrink: 0;
-}
-
-.hws-fp-sub {
-  display: block;
-  font-size: 0.68rem;
-  color: var(--hws-fg-subtle);
-  line-height: 1.2;
-  margin-top: 1px;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.hws-fp-close {
-  min-inline-size: 26px;
-  min-block-size: 26px;
-  width: 26px;
-  flex-shrink: 0;
-}
-
-.hws-fp-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: 0.65rem 0.7rem 0.85rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.85rem;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--hws-fg-muted) 38%, transparent) transparent;
-}
-
-.hws-fp-scroll::-webkit-scrollbar {
-  width: 8px;
-}
-
-.hws-fp-scroll::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--hws-fg-muted) 34%, transparent);
-  border-radius: 9999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
-}
-
-.hws-fp-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-/* Keep the writing column clear of the floating assistant on non-narrow containers */
-@container hws (min-width: 780px) {
-  .hws-main[data-assistant-open="true"] .hws-canvas-scroll {
-    padding-right: calc(23.5rem + 1.25rem);
-  }
 }
 
 .hws-fp-section {
@@ -1265,6 +1176,13 @@ dialog.hws-dialog::backdrop {
   gap: 0.28rem;
 }
 
+.hws-fp-btn.hws-fp-glyph {
+  min-inline-size: 26px;
+  min-block-size: 26px;
+  width: 26px;
+  padding: 0.16rem;
+}
+
 .hws-fp-tonal {
   background: color-mix(in srgb, var(--hws-primary) 18%, var(--hws-editor-bg));
   border-color: color-mix(in srgb, var(--hws-primary) 45%, var(--hws-border));
@@ -1468,41 +1386,15 @@ dialog.hws-dialog::backdrop {
   gap: 0.35rem;
 }
 
-.hws-fp-empty p,
-.hws-fp-tips p {
+.hws-fp-empty p {
   margin: 0;
 }
 
 .hws-fp-empty code {
   font-family: var(--hws-font-mono);
-  font-size: 0.68rem;
+  font-size: 0.7rem;
   padding: 1px 4px;
   border-radius: 4px;
   background: var(--hws-hover);
   color: var(--hws-fg);
-}
-
-.hws-fp-tips {
-  padding: 0.65rem 0.7rem;
-  border-radius: 10px;
-  border: 1px solid var(--hws-border);
-  background: color-mix(in srgb, var(--hws-editor-bg) 60%, transparent);
-  font-size: 0.72rem;
-  line-height: 1.45;
-  color: var(--hws-fg-muted);
-}
-
-@container hws (max-width: 780px) {
-  .hws-fp {
-    top: 0.5rem;
-    right: 0.5rem;
-    bottom: 0.5rem;
-    width: min(22rem, calc(100% - 1rem));
-  }
-}
-
-@media (max-width: 640px) {
-  .hws-fp {
-    width: calc(100% - 1rem);
-  }
 }

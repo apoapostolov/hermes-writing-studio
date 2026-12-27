@@ -1,16 +1,15 @@
 import type React from 'react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { PromptRun, ZoneGeneration } from '../api/studio-api.ts';
 import type { ZoneItem } from '../hooks/useZones.ts';
-import { CloseIcon, HistoryIcon, RedoIcon, ResetIcon, UndoIcon, WandIcon } from './Icons.tsx';
 import type { ZoneTemplates } from '../shared/zoneTemplates.ts';
+import { HistoryIcon, RedoIcon, ResetIcon, UndoIcon, WandIcon } from './Icons.tsx';
 
-interface FloatingPromptPanelProps {
-  open: boolean;
+interface StudioAssistantContentProps {
   zones: ZoneItem[];
   templates: ZoneTemplates;
   focusedZoneId: string | null;
-  onClose: () => void;
+  promptRuns: PromptRun[];
   onFocusZone: (zoneId: string) => void;
   onGenerateZone: (zone: ZoneItem) => void;
   onGenerateAll: () => void;
@@ -20,7 +19,6 @@ interface FloatingPromptPanelProps {
   onEditZone: (zoneId: string, instruction: string, text: string) => void;
   onTemplateChange: (zoneId: string, sizeId: string, styleId: string) => void;
   onSelectGeneration: (zoneId: string, generationId: string) => void;
-  promptRuns: PromptRun[];
   onCopyPrompt: (text: string) => void;
   onInsertPrompt: (text: string) => void;
 }
@@ -129,7 +127,11 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
           </span>
         </div>
         <span className={`hws-zone-state${zone.busy ? ' is-busy' : ''}`}>
-          {zone.busy ? 'Working…' : pending ? 'Draft' : `v${zone.record?.currentIndex !== undefined && zone.record.currentIndex >= 0 ? zone.record.currentIndex + 1 : generations.length}`}
+          {zone.busy
+            ? 'Working…'
+            : pending
+              ? 'Draft'
+              : `v${zone.record?.currentIndex !== undefined && zone.record.currentIndex >= 0 ? zone.record.currentIndex + 1 : generations.length}`}
         </span>
       </div>
 
@@ -231,7 +233,7 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
         </button>
         <button
           type="button"
-          className="hws-btn hws-fp-btn"
+          className="hws-btn hws-btn-icon hws-fp-btn hws-fp-glyph"
           aria-label="Undo to previous generation"
           title="Undo to previous generation"
           aria-disabled={zone.busy || !zone.canUndo}
@@ -241,11 +243,10 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
           }}
         >
           <UndoIcon />
-          <span>Undo</span>
         </button>
         <button
           type="button"
-          className="hws-btn hws-fp-btn"
+          className="hws-btn hws-btn-icon hws-fp-btn hws-fp-glyph"
           aria-label="Redo to next generation"
           title="Redo to next generation"
           aria-disabled={zone.busy || !zone.canRedo}
@@ -255,7 +256,6 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
           }}
         >
           <RedoIcon />
-          <span>Redo</span>
         </button>
         <button
           type="button"
@@ -317,6 +317,7 @@ interface PromptCardProps {
 }
 
 const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert }) => {
+  const cardRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState(run.response || '');
 
   useEffect(() => {
@@ -326,10 +327,16 @@ const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run.response]);
 
+  useEffect(() => {
+    if (run.status === 'running') {
+      cardRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+  }, [run.status]);
+
   const running = run.status === 'running';
   const failed = run.status === 'error';
   return (
-    <div className="hws-prompt-card" data-kind={run.kind}>
+    <div ref={cardRef} className="hws-prompt-card" data-kind={run.kind}>
       <div className="hws-prompt-card-head">
         <span className="hws-prompt-kind">{run.kind || 'prompt'}</span>
         <span className="hws-prompt-time">{formatClock(run.completedAt || run.createdAt)}</span>
@@ -380,12 +387,11 @@ const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert }) => {
   );
 };
 
-export const FloatingPromptPanel: React.FC<FloatingPromptPanelProps> = ({
-  open,
+export const StudioAssistantContent: React.FC<StudioAssistantContentProps> = ({
   zones,
   templates,
   focusedZoneId,
-  onClose,
+  promptRuns,
   onFocusZone,
   onGenerateZone,
   onGenerateAll,
@@ -395,118 +401,77 @@ export const FloatingPromptPanel: React.FC<FloatingPromptPanelProps> = ({
   onEditZone,
   onTemplateChange,
   onSelectGeneration,
-  promptRuns,
   onCopyPrompt,
   onInsertPrompt,
 }) => {
-  if (!open) return null;
-
-  const pendingCount = useMemo(() => zones.filter((z) => z.phase !== 'generated').length, [zones]);
+  const pendingCount = zones.filter((z) => z.phase !== 'generated').length;
   const activeRun = promptRuns.find((r) => r.status === 'running') ?? null;
   const latestRun = activeRun ?? promptRuns[0] ?? null;
   const olderRuns = promptRuns.filter((r) => r.id !== latestRun?.id);
 
   return (
-    <aside className="hws-fp" aria-label="Studio assistant panel">
-      <header className="hws-fp-head">
-        <div className="hws-fp-title">
-          <span className="hws-fp-icon" aria-hidden="true">
-            <WandIcon />
-          </span>
-          <div>
-            <strong>Studio Assistant</strong>
-            <span className="hws-fp-sub">
-              {zones.length} inline zone{zones.length === 1 ? '' : 's'} ·{' '}
-              {promptRuns.length === 1 ? '1 background prompt' : `${promptRuns.length} background prompts`}
-            </span>
-          </div>
-        </div>
-        <button
-          type="button"
-          className="hws-btn hws-btn-icon hws-fp-close"
-          aria-label="Close assistant panel"
-          title="Close assistant panel"
-          onClick={onClose}
-        >
-          <CloseIcon />
-        </button>
-      </header>
-
-      <div className="hws-fp-scroll">
-        {promptRuns.length > 0 && (
-          <section className="hws-fp-section" aria-label="Background prompts">
-            <div className="hws-fp-section-head">
-              <span>Background prompt</span>
-              <span className="hws-fp-count">{promptRuns.length}</span>
-            </div>
-            {latestRun && <PromptCard key={latestRun.id} run={latestRun} onCopy={onCopyPrompt} onInsert={onInsertPrompt} />}
-            {olderRuns.length > 0 && (
-              <details className="hws-fp-history-disclosure">
-                <summary>Prompt history ({olderRuns.length})</summary>
-                <div className="hws-fp-older">
-                  {olderRuns.map((run) => (
-                    <PromptCard key={run.id} run={run} onCopy={onCopyPrompt} onInsert={onInsertPrompt} />
-                  ))}
-                </div>
-              </details>
-            )}
-          </section>
-        )}
-
-        <section className="hws-fp-section" aria-label="Inline AI zones">
+    <div className="hws-assistant-blocks">
+      {promptRuns.length > 0 && (
+        <section className="hws-fp-section" aria-label="Background prompts">
           <div className="hws-fp-section-head">
-            <span>Inline zones</span>
-            <span className="hws-fp-section-actions">
-              {pendingCount > 0 && (
-                <button type="button" className="hws-btn hws-fp-mini" onClick={onGenerateAll}>
-                  Generate all ({pendingCount})
-                </button>
-              )}
-              <span className="hws-fp-count">{zones.length}</span>
-            </span>
+            <span>Background prompt</span>
+            <span className="hws-fp-count">{promptRuns.length}</span>
           </div>
-          {zones.length === 0 ? (
-            <div className="hws-fp-empty">
-              <p>
-                Type an instruction in braces inside your draft, e.g.{' '}
-                <code>{'{explain hasbro stock valuations}'}</code>
-              </p>
-              <p>Each becomes a pastel AI zone with its own generation panel, reroll, undo, history, and manual edits.</p>
-            </div>
-          ) : (
-            <div className="hws-zone-stack">
-              {zones.map((zone) => (
-                <ZoneCard
-                  key={zone.zoneId}
-                  zone={zone}
-                  templates={templates}
-                  focused={focusedZoneId === zone.zoneId}
-                  onFocus={() => onFocusZone(zone.zoneId)}
-                  onGenerate={() => onGenerateZone(zone)}
-                  onUndo={() => onUndoZone(zone.zoneId)}
-                  onRedo={() => onRedoZone(zone.zoneId)}
-                  onReset={() => onResetZone(zone.zoneId)}
-                  onEditText={(text) => onEditZone(zone.zoneId, zone.instruction, text)}
-                  onTemplateChange={(sizeId, styleId) => onTemplateChange(zone.zoneId, sizeId, styleId)}
-                  onSelectGeneration={(genId) => onSelectGeneration(zone.zoneId, genId)}
-                />
-              ))}
-            </div>
+          {latestRun && <PromptCard key={latestRun.id} run={latestRun} onCopy={onCopyPrompt} onInsert={onInsertPrompt} />}
+          {olderRuns.length > 0 && (
+            <details className="hws-fp-history-disclosure">
+              <summary>Prompt history ({olderRuns.length})</summary>
+              <div className="hws-fp-older">
+                {olderRuns.map((run) => (
+                  <PromptCard key={run.id} run={run} onCopy={onCopyPrompt} onInsert={onInsertPrompt} />
+                ))}
+              </div>
+            </details>
           )}
         </section>
+      )}
 
-        {promptRuns.length === 0 && zones.length === 0 && (
-          <section className="hws-fp-section hws-fp-tips" aria-label="How it works">
-            <div className="hws-fp-section-head">
-              <span>No chat windows</span>
-            </div>
+      <section className="hws-fp-section" aria-label="Inline AI zones">
+        <div className="hws-fp-section-head">
+          <span>Inline zones</span>
+          <span className="hws-fp-section-actions">
+            {pendingCount > 0 && (
+              <button type="button" className="hws-btn hws-fp-mini" onClick={onGenerateAll}>
+                Generate all ({pendingCount})
+              </button>
+            )}
+            <span className="hws-fp-count">{zones.length}</span>
+          </span>
+        </div>
+        {zones.length === 0 ? (
+          <div className="hws-fp-empty">
             <p>
-              Prompts from the toolbar, voice polish, and the outline rail now run in the background and appear
-              right here instead of opening a new chat.
+              Type an instruction in braces inside your draft, e.g.{' '}
+              <code>{'{explain hasbro stock valuations}'}</code>
             </p>
-          </section>
+            <p>Each becomes a pastel AI zone with its own generation panel, reroll, undo, history, and manual edits.</p>
+          </div>
+        ) : (
+          <div className="hws-zone-stack">
+            {zones.map((zone) => (
+              <ZoneCard
+                key={zone.zoneId}
+                zone={zone}
+                templates={templates}
+                focused={focusedZoneId === zone.zoneId}
+                onFocus={() => onFocusZone(zone.zoneId)}
+                onGenerate={() => onGenerateZone(zone)}
+                onUndo={() => onUndoZone(zone.zoneId)}
+                onRedo={() => onRedoZone(zone.zoneId)}
+                onReset={() => onResetZone(zone.zoneId)}
+                onEditText={(text) => onEditZone(zone.zoneId, zone.instruction, text)}
+                onTemplateChange={(sizeId, styleId) => onTemplateChange(zone.zoneId, sizeId, styleId)}
+                onSelectGeneration={(genId) => onSelectGeneration(zone.zoneId, genId)}
+              />
+            ))}
+          </div>
         )}
-      </div>
-    </aside>
+      </section>
+    </div>
   );
 };

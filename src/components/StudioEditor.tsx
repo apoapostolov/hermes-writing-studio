@@ -59,8 +59,6 @@ interface StudioEditorProps {
   onPolishDictated: (transcript: string) => void;
   zonePatches?: Record<string, ZonePatch>;
   onZoneClick?: (zoneId: string) => void;
-  floatingPanel?: React.ReactNode;
-  assistantPanelOpen?: boolean;
 }
 
 export const StudioEditor: React.FC<StudioEditorProps> = ({
@@ -78,8 +76,6 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   onPolishDictated,
   zonePatches,
   onZoneClick,
-  floatingPanel,
-  assistantPanelOpen,
 }) => {
   const editorId = useId();
   const titleInputId = useId();
@@ -354,7 +350,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const saveLabel = saveState === 'saving' ? 'Saving...' : saveState === 'error' ? 'Offline' : 'Saved';
 
   return (
-    <div className="hws-main" data-assistant-open={assistantPanelOpen ? 'true' : undefined}>
+    <div className="hws-main">
       <StudioToolbar
         editor={editor}
         editorId={editorId}
@@ -466,7 +462,6 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
 
         <EditorContent editor={editor} />
       </div>
-      {floatingPanel}
     </div>
   );
 };
