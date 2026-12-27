@@ -95,6 +95,26 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
   const [memoryDraft, setMemoryDraft] = useState('');
   const [localNotice, setLocalNotice] = useState('');
   const [commandCopied, setCommandCopied] = useState(false);
+  const [permissionRetrying, setPermissionRetrying] = useState(false);
+  const [permissionMessage, setPermissionMessage] = useState('');
+
+  const retryPermission = async () => {
+    setPermissionRetrying(true);
+    setPermissionMessage('');
+    const next = await assistant.refresh();
+    setPermissionRetrying(false);
+    if (!next) {
+      setPermissionMessage('Could not re-check permission.');
+      return;
+    }
+    const granted = Boolean(next.routeCapabilities?.provider && next.routeCapabilities?.model);
+    if (granted) {
+      setLocalNotice('Provider/model permissions granted.');
+      window.setTimeout(() => setLocalNotice(''), 2200);
+    } else {
+      setPermissionMessage('Still not granted — approve the prompts from the command, then retry.');
+    }
+  };
 
   useEffect(() => {
     const request = (host as unknown as { request?: (method: string, params: Record<string, unknown>) => Promise<unknown> }).request;
@@ -353,21 +373,32 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
             <code>hermes plugins capabilities writing-studio</code>). Until granted, generations use the active route.
             Thinking maps to a plugin task and applies without that grant.
           </span>
-          <button
-            type="button"
-            className="hws-assistant-link"
-            onClick={() => {
-              void navigator.clipboard
-                ?.writeText('hermes plugins enable writing-studio')
-                .then(() => {
-                  setCommandCopied(true);
-                  window.setTimeout(() => setCommandCopied(false), 2000);
-                })
-                .catch(() => undefined);
-            }}
-          >
-            {commandCopied ? 'Copied' : 'Copy command'}
-          </button>
+          <div className="hws-assistant-hint-actions">
+            <button
+              type="button"
+              className="hws-assistant-link"
+              onClick={() => {
+                void navigator.clipboard
+                  ?.writeText('hermes plugins enable writing-studio')
+                  .then(() => {
+                    setCommandCopied(true);
+                    window.setTimeout(() => setCommandCopied(false), 2000);
+                  })
+                  .catch(() => undefined);
+              }}
+            >
+              {commandCopied ? 'Copied' : 'Copy command'}
+            </button>
+            <button
+              type="button"
+              className="hws-assistant-link"
+              disabled={permissionRetrying}
+              onClick={() => void retryPermission()}
+            >
+              {permissionRetrying ? 'Retrying…' : 'Retry permission'}
+            </button>
+          </div>
+          {permissionMessage && <span role="status">{permissionMessage}</span>}
         </div>
       )}
 

@@ -1793,8 +1793,14 @@ dialog.hws-dialog::backdrop {
 }
 
 .hws-assistant-hint .hws-assistant-link {
-  align-self: flex-start;
   color: #92400e;
+}
+
+.hws-assistant-hint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.55rem;
+  align-items: center;
 }
 
 .hws-template-presets {

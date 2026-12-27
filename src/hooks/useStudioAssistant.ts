@@ -13,7 +13,7 @@ export interface UseStudioAssistantResult {
   loading: boolean;
   saving: boolean;
   error: string;
-  refresh: () => Promise<void>;
+  refresh: () => Promise<StudioAssistantConfig | null>;
   update: (patch: StudioAssistantPatch) => Promise<StudioAssistantConfig | null>;
   updateMemory: (content: string) => Promise<StudioAssistantConfig | null>;
   refreshMemory: () => Promise<StudioAssistantConfig | null>;
@@ -28,17 +28,19 @@ export function useStudioAssistant(docId: string, savedTick: number): UseStudioA
   const docIdRef = useRef(docId);
   docIdRef.current = docId;
 
-  const refresh = useCallback(async () => {
-    if (!docId) return;
+  const refresh = useCallback(async (): Promise<StudioAssistantConfig | null> => {
+    if (!docId) return null;
     const target = docId;
     try {
       const res = await fetchAssistant(target);
-      if (docIdRef.current !== target) return;
+      if (docIdRef.current !== target) return null;
       setConfig(res.assistant);
       setError('');
+      return res.assistant;
     } catch (err) {
-      if (docIdRef.current !== target) return;
+      if (docIdRef.current !== target) return null;
       setError(err instanceof Error ? err.message : 'Could not load Studio Assistant settings.');
+      return null;
     } finally {
       if (docIdRef.current === target) setLoading(false);
     }
