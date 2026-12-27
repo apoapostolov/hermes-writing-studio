@@ -162,8 +162,8 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
 
   const openTemplate = () => {
     const cfg = config;
-    setDraftSkills(cfg?.templateSkills?.length ? [...cfg.templateSkills] : ['linkedin']);
-    setDraftCore(cfg?.coreSkill || cfg?.templateSkills?.[0] || 'linkedin');
+    setDraftSkills(cfg?.templateSkills ? [...cfg.templateSkills] : []);
+    setDraftCore(cfg?.coreSkill || '');
     setSkillQuery('');
     setTemplateOpen(true);
     if (!skills.length) void loadSkills();
@@ -183,8 +183,11 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
   };
 
   const saveTemplate = async () => {
-    if (!draftSkills.length) return;
-    const core = draftSkills.includes(draftCore) ? draftCore : draftSkills[0];
+    const core = draftSkills.length
+      ? draftSkills.includes(draftCore)
+        ? draftCore
+        : draftSkills[0]
+      : '';
     const saved = await persist({ templateSkills: draftSkills, coreSkill: core }, 'Template saved.');
     if (saved) setTemplateOpen(false);
   };
@@ -231,8 +234,9 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
     });
   }, [skills, skillQuery]);
 
-  const templateNames = config?.templateSkills?.length ? config.templateSkills : ['linkedin'];
-  const coreSkill = config?.coreSkill || templateNames[0] || 'linkedin';
+  const templateNames = config?.templateSkills || [];
+  const coreSkill = config?.coreSkill || '';
+  const otherTemplateSkills = templateNames.filter((name) => name !== coreSkill);
 
   return (
     <div className="hws-assistant-form" aria-label="Studio assistant model, template, and memory">
@@ -299,14 +303,23 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
           </button>
         </div>
         <div className="hws-template-summary" data-testid="template-summary">
-          <span className="hws-template-core" title="Core soul of this document">
-            ★ {coreSkill}
-          </span>
-          <span className="hws-template-skills">
-            {templateNames.length > 1
-              ? `+ ${templateNames.filter((s) => s !== coreSkill).join(', ')}`
-              : 'Core soul skill'}
-          </span>
+          {!templateNames.length && (
+            <span className="hws-template-skills">No template skills selected</span>
+          )}
+          {coreSkill && (
+            <span className="hws-template-core" title="Core soul of this document">
+              ★ {coreSkill}
+            </span>
+          )}
+          {coreSkill && templateNames.length === 1 && (
+            <span className="hws-template-skills">Core soul skill</span>
+          )}
+          {otherTemplateSkills.length > 0 && (
+            <span className="hws-template-skills">+ {otherTemplateSkills.join(', ')}</span>
+          )}
+          {templateNames.length > 0 && !coreSkill && (
+            <span className="hws-template-skills">{templateNames.join(', ')}</span>
+          )}
         </div>
       </div>
 
@@ -357,8 +370,8 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
         </div>
         <div className="hws-dialog-body hws-template-dialog-body">
           <p className="hws-template-help">
-            Assign one or more skills to this document. Pick one as the core soul; the default is the bundled
-            LinkedIn skill.
+            Assign one or more skills to this document. Pick one as the core soul. No skill is
+            selected by default; the bundled LinkedIn skill is available below.
           </p>
           <input
             type="search"
@@ -420,7 +433,7 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
           <button
             type="button"
             className="hws-btn hws-btn-primary"
-            disabled={saving || !draftSkills.length}
+            disabled={saving}
             onClick={() => void saveTemplate()}
           >
             Save template

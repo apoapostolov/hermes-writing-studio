@@ -3,7 +3,8 @@
 Each document can configure:
 - provider / model / thinking selections for its studio assistant;
 - a template made of one or more Hermes skills, one of which is the core soul of the
-  document (a bundled ``linkedin`` skill is the default core soul);
+  document; a bundled ``linkedin`` skill is available in the picker but no template
+  skill is selected by default;
 - a special memory file derived from generated posts in that document.
 
 The memory file lives beside the studio database under ``<studio dir>/memories/<doc>.md``
@@ -18,8 +19,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
-DEFAULT_TEMPLATE_SKILLS = ["linkedin"]
-DEFAULT_CORE_SKILL = "linkedin"
+DEFAULT_TEMPLATE_SKILLS: list[str] = []
+DEFAULT_CORE_SKILL = ""
 _THINKING_LABELS = [
     ("", "Default"),
     ("none", "Off"),
@@ -144,7 +145,7 @@ def list_skills() -> list[dict[str, Any]]:
                 "source": source,
                 "path": str(skill_md),
             }
-    return sorted(rows.values(), key=lambda r: (0 if r["source"] == "bundled" and r["name"] == DEFAULT_CORE_SKILL else 1, r["name"].lower()))
+    return sorted(rows.values(), key=lambda r: (0 if r["source"] == "bundled" and r["name"] == "linkedin" else 1, r["name"].lower()))
 
 
 def resolve_skill(name: str) -> Optional[dict[str, Any]]:

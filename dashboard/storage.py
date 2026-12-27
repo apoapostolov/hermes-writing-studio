@@ -253,8 +253,8 @@ class StudioStorage:
                     provider TEXT NOT NULL DEFAULT '',
                     model TEXT NOT NULL DEFAULT '',
                     thinking TEXT NOT NULL DEFAULT '',
-                    template_skills TEXT NOT NULL DEFAULT '["linkedin"]',
-                    core_skill TEXT NOT NULL DEFAULT 'linkedin',
+                    template_skills TEXT NOT NULL DEFAULT '[]',
+                    core_skill TEXT NOT NULL DEFAULT '',
                     memory_text TEXT NOT NULL DEFAULT '',
                     memory_updated_at TEXT NOT NULL DEFAULT '',
                     memory_auto INTEGER NOT NULL DEFAULT 1,
@@ -321,6 +321,17 @@ class StudioStorage:
             ):
                 if column not in columns:
                     self.conn.execute(ddl)
+            # One-time migration: earlier builds preselected the bundled linkedin skill
+            # as the document template. Clear that untouched default so no skill is
+            # chosen until the user assigns one in the template modal.
+            version = int(self.conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+            if version < 1:
+                self.conn.execute(
+                    "UPDATE document_assistant SET template_skills = '[]', core_skill = '' "
+                    "WHERE template_skills = ? AND core_skill = ?",
+                    ('["linkedin"]', "linkedin"),
+                )
+                self.conn.execute("PRAGMA user_version = 1")
             self.conn.commit()
 
     def close(self) -> None:

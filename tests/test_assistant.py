@@ -98,8 +98,8 @@ class TestStudioAssistant(unittest.TestCase):
         r = self.client.get("/api/plugins/writing-studio/documents/doc_assistant/assistant")
         self.assertEqual(r.status_code, 200)
         assistant = r.json()["assistant"]
-        self.assertEqual(assistant["templateSkills"], ["linkedin"])
-        self.assertEqual(assistant["coreSkill"], "linkedin")
+        self.assertEqual(assistant["templateSkills"], [])
+        self.assertEqual(assistant["coreSkill"], "")
         self.assertTrue(assistant["memory"]["relativePath"].startswith("memories/"))
         self.assertTrue(Path(assistant["memory"]["path"]).is_file())
         self.assertEqual(assistant["memory"]["generatedCount"], 0)
@@ -137,6 +137,15 @@ class TestStudioAssistant(unittest.TestCase):
         self.assertEqual(r2.status_code, 200)
         self.assertIn("voice-craft", r2.json()["assistant"]["templateSkills"])
         self.assertEqual(r2.json()["assistant"]["coreSkill"], "voice-craft")
+
+        # Clearing the template removes all chosen skills and the core soul.
+        r3 = self.client.put(
+            "/api/plugins/writing-studio/documents/doc_assistant/assistant",
+            json={"templateSkills": [], "coreSkill": ""},
+        )
+        self.assertEqual(r3.status_code, 200)
+        self.assertEqual(r3.json()["assistant"]["templateSkills"], [])
+        self.assertEqual(r3.json()["assistant"]["coreSkill"], "")
 
     def test_zone_and_prompt_use_template_core_memory_and_route(self) -> None:
         self._create_doc()

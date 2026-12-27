@@ -29,4 +29,4 @@ Use the `writing_studio_*` tools whenever the user is collaborating with you alo
 3. **Maintain editorial continuity:**
    - Documents are stored per active profile by default (and can be shared across profiles when the `shared_profiles` plugin setting is turned on for those profiles).
    - While Writing Studio is focused, the active agent automatically receives `<writing_studio_live_context>` on each turn.
-   - Studio Assistant templates (assigned skills with one core soul, default `linkedin`) and the special document memory file are applied automatically to inline zone generations and background prompts; the memory file is maintained from generated posts under `writing-studio/memories/`.
+   - Studio Assistant templates (optional assigned skills with one core soul; the bundled `linkedin` skill is available in the picker but none is chosen by default) and the special document memory file are applied automatically to inline zone generations and background prompts; the memory file is maintained from generated posts under `writing-studio/memories/`.

@@ -33941,8 +33941,8 @@ const StudioAssistantSettings = ({ docId, savedTick }) => {
   };
   const openTemplate = () => {
     const cfg = config;
-    setDraftSkills(cfg?.templateSkills?.length ? [...cfg.templateSkills] : ["linkedin"]);
-    setDraftCore(cfg?.coreSkill || cfg?.templateSkills?.[0] || "linkedin");
+    setDraftSkills(cfg?.templateSkills ? [...cfg.templateSkills] : []);
+    setDraftCore(cfg?.coreSkill || "");
     setSkillQuery("");
     setTemplateOpen(true);
     if (!skills.length) void loadSkills();
@@ -33957,8 +33957,7 @@ const StudioAssistantSettings = ({ docId, savedTick }) => {
     setDraftCore(name);
   };
   const saveTemplate = async () => {
-    if (!draftSkills.length) return;
-    const core = draftSkills.includes(draftCore) ? draftCore : draftSkills[0];
+    const core = draftSkills.length ? draftSkills.includes(draftCore) ? draftCore : draftSkills[0] : "";
     const saved = await persist({ templateSkills: draftSkills, coreSkill: core }, "Template saved.");
     if (saved) setTemplateOpen(false);
   };
@@ -33995,8 +33994,9 @@ const StudioAssistantSettings = ({ docId, savedTick }) => {
       return sk.name.toLowerCase().includes(q) || (sk.description || "").toLowerCase().includes(q) || (sk.category || "").toLowerCase().includes(q);
     });
   }, [skills, skillQuery]);
-  const templateNames = config?.templateSkills?.length ? config.templateSkills : ["linkedin"];
-  const coreSkill = config?.coreSkill || templateNames[0] || "linkedin";
+  const templateNames = config?.templateSkills || [];
+  const coreSkill = config?.coreSkill || "";
+  const otherTemplateSkills = templateNames.filter((name) => name !== coreSkill);
   return /* @__PURE__ */ jsxs("div", { className: "hws-assistant-form", "aria-label": "Studio assistant model, template, and memory", children: [
     /* @__PURE__ */ jsxs("div", { className: "hws-assistant-grid", children: [
       /* @__PURE__ */ jsxs("label", { className: "hws-assistant-field", children: [
@@ -34054,11 +34054,17 @@ const StudioAssistantSettings = ({ docId, savedTick }) => {
         /* @__PURE__ */ jsx("button", { type: "button", className: "hws-assistant-link", onClick: openTemplate, children: "Edit template" })
       ] }),
       /* @__PURE__ */ jsxs("div", { className: "hws-template-summary", "data-testid": "template-summary", children: [
-        /* @__PURE__ */ jsxs("span", { className: "hws-template-core", title: "Core soul of this document", children: [
+        !templateNames.length && /* @__PURE__ */ jsx("span", { className: "hws-template-skills", children: "No template skills selected" }),
+        coreSkill && /* @__PURE__ */ jsxs("span", { className: "hws-template-core", title: "Core soul of this document", children: [
           "★ ",
           coreSkill
         ] }),
-        /* @__PURE__ */ jsx("span", { className: "hws-template-skills", children: templateNames.length > 1 ? `+ ${templateNames.filter((s) => s !== coreSkill).join(", ")}` : "Core soul skill" })
+        coreSkill && templateNames.length === 1 && /* @__PURE__ */ jsx("span", { className: "hws-template-skills", children: "Core soul skill" }),
+        otherTemplateSkills.length > 0 && /* @__PURE__ */ jsxs("span", { className: "hws-template-skills", children: [
+          "+ ",
+          otherTemplateSkills.join(", ")
+        ] }),
+        templateNames.length > 0 && !coreSkill && /* @__PURE__ */ jsx("span", { className: "hws-template-skills", children: templateNames.join(", ") })
       ] })
     ] }),
     /* @__PURE__ */ jsxs("div", { className: "hws-assistant-block", children: [
@@ -34099,7 +34105,7 @@ const StudioAssistantSettings = ({ docId, savedTick }) => {
         /* @__PURE__ */ jsx("button", { type: "button", className: "hws-btn", onClick: () => setTemplateOpen(false), children: "Close" })
       ] }),
       /* @__PURE__ */ jsxs("div", { className: "hws-dialog-body hws-template-dialog-body", children: [
-        /* @__PURE__ */ jsx("p", { className: "hws-template-help", children: "Assign one or more skills to this document. Pick one as the core soul; the default is the bundled LinkedIn skill." }),
+        /* @__PURE__ */ jsx("p", { className: "hws-template-help", children: "Assign one or more skills to this document. Pick one as the core soul. No skill is selected by default; the bundled LinkedIn skill is available below." }),
         /* @__PURE__ */ jsx(
           "input",
           {
@@ -34174,7 +34180,7 @@ const StudioAssistantSettings = ({ docId, savedTick }) => {
           {
             type: "button",
             className: "hws-btn hws-btn-primary",
-            disabled: saving || !draftSkills.length,
+            disabled: saving,
             onClick: () => void saveTemplate(),
             children: "Save template"
           }
