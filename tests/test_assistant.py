@@ -337,7 +337,7 @@ class TestStudioAssistant(unittest.TestCase):
             {
                 "suggestions": [
                     {
-                        "quote": "The market is huge and everything will grow fast.",
+                        "quote": "# The market is huge and everything will grow fast.",
                         "instruction": "explain why the market is growing using one concrete mechanism",
                         "reason": "vague unsupported analysis",
                     },

@@ -1175,7 +1175,8 @@ def suggest_ai_blocks(doc_id: str):
     for item in raw_items if isinstance(raw_items, list) else []:
         if not isinstance(item, dict):
             continue
-        quote = re.sub(r"\s+", " ", str(item.get("quote") or "")).strip()
+        raw_quote = re.sub(r"\s+", " ", str(item.get("quote") or "")).strip()
+        quote = re.sub(r"^\s{0,3}(?:#{1,6}|[-*+]|>)\s+", "", raw_quote).strip()
         instruction = re.sub(r"\s+", " ", str(item.get("instruction") or "")).strip()[:280]
         reason = str(item.get("reason") or "").strip()[:200]
         if not quote or not instruction:

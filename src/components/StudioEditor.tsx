@@ -52,7 +52,10 @@ export interface ZoneInsertRequest {
 }
 
 function findQuoteRangeInDoc(doc: PMNode, quote: string): { from: number; to: number } | null {
-  const needle = quote.replace(/\s+/g, ' ').trim();
+  const needle = quote
+    .replace(/^\s{0,3}(?:#{1,6}|[-*+]|>)\s+/, '')
+    .replace(/\s+/g, ' ')
+    .trim();
   if (!needle) return null;
   const chars: Array<{ pos: number | null }> = [];
   let norm = '';

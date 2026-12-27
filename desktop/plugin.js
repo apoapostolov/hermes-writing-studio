@@ -31956,7 +31956,7 @@ function triggerStudioDictation() {
 }
 const nonOverridableAipKey = new PluginKey("nonOverridableAip");
 function findQuoteRangeInDoc(doc, quote) {
-  const needle = quote.replace(/\s+/g, " ").trim();
+  const needle = quote.replace(/^\s{0,3}(?:#{1,6}|[-*+]|>)\s+/, "").replace(/\s+/g, " ").trim();
   if (!needle) return null;
   const chars = [];
   let norm = "";
