@@ -632,6 +632,35 @@ class TestZonesAndBackgroundPrompts(unittest.TestCase):
         self.assertEqual(g3["generation"]["seq"], 3)
         self.assertIsNone(g3["generation"]["parentId"])
 
+    def test_delete_background_prompt_run(self) -> None:
+        doc_id = "doc_prompt_delete"
+        self._create_doc(doc_id)
+        run = self.client.post(
+            "/api/plugins/writing-studio/prompts",
+            json={"docId": doc_id, "prompt": "Suggest a tighter ending.", "kind": "review"},
+        ).json()["run"]
+        run_id = run["id"]
+        self.assertEqual(
+            len(self.client.get(f"/api/plugins/writing-studio/prompts?docId={doc_id}").json()["runs"]),
+            1,
+        )
+
+        deleted = self.client.delete(f"/api/plugins/writing-studio/prompts/{run_id}")
+        self.assertEqual(deleted.status_code, 200)
+        self.assertEqual(deleted.json(), {"ok": True, "id": run_id})
+        self.assertEqual(
+            self.client.get(f"/api/plugins/writing-studio/prompts?docId={doc_id}").json()["runs"],
+            [],
+        )
+        self.assertEqual(
+            self.client.get(f"/api/plugins/writing-studio/prompts/{run_id}").status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.delete(f"/api/plugins/writing-studio/prompts/{run_id}").status_code,
+            404,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1076,6 +1076,23 @@ def list_background_prompts(docId: str = "", limit: int = 20):
     return {"runs": storage.list_prompt_runs(doc_id=doc_id, limit=min(max(limit, 1), 100))}
 
 
+@router.delete("/prompts/{run_id}")
+def delete_background_prompt(run_id: str):
+    storage, _, _ = _runtime()
+    run = storage.get_prompt_run(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail="Prompt run not found")
+    doc_id = str(run.get("docId") or "")
+    if not storage.delete_prompt_run(run_id):
+        raise HTTPException(status_code=404, detail="Prompt run not found")
+    if doc_id:
+        storage.append_audit_log(
+            "prompt.delete", "user", doc_id, "allowed", {"runId": run_id}
+        )
+    _broadcast_event({"type": "prompt_updated", "docId": doc_id, "runId": run_id, "deleted": True})
+    return {"ok": True, "id": run_id}
+
+
 @router.get("/prompts/{run_id}")
 def get_background_prompt(run_id: str):
     storage, _, _ = _runtime()

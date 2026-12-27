@@ -1,7 +1,7 @@
 import type React from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { atom, host, useValue } from '@hermes/plugin-sdk';
-import { clearStudioFocus, fetchPromptRuns, runBackgroundPrompt, sendStudioFocus, type PromptRun } from '../api/studio-api.ts';
+import { clearStudioFocus, deletePromptRun, fetchPromptRuns, runBackgroundPrompt, sendStudioFocus, type PromptRun } from '../api/studio-api.ts';
 import { useDocumentState } from '../hooks/useDocumentState.ts';
 import { useZones } from '../hooks/useZones.ts';
 import { ApprovalsAuditDialog } from './ApprovalsAuditDialog.tsx';
@@ -52,6 +52,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
   const [promptRuns, setPromptRuns] = useState<PromptRun[]>([]);
   const knownZoneIdsRef = useRef<Set<string>>(new Set());
   const promptRunsDocRef = useRef(state.docId);
+  const discardedPromptIdsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     if (exportSignal > 0) {
@@ -145,7 +146,14 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
     setPromptRuns((prev) => [localRun, ...prev]);
     void runBackgroundPrompt(targetDoc, prompt, kind)
       .then((res) => {
+        if (discardedPromptIdsRef.current.has(localId)) {
+          if (res.run?.id) {
+            void deletePromptRun(res.run.id).catch(() => undefined);
+          }
+          return;
+        }
         if (promptRunsDocRef.current !== targetDoc) return;
+        if (!res.run) return;
         setPromptRuns((prev) => [
           res.run,
           ...prev.filter((r) => r.id !== localId && r.id !== res.run.id),
@@ -158,6 +166,22 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           prev.map((r) => (r.id === localId ? { ...r, status: 'error', error: message } : r))
         );
         state.setStatusMessage(message);
+      });
+  };
+
+  const handleDeletePromptRun = (runId: string) => {
+    if (runId.startsWith('local_')) {
+      discardedPromptIdsRef.current.add(runId);
+      setPromptRuns((prev) => prev.filter((r) => r.id !== runId));
+      return;
+    }
+    setPromptRuns((prev) => prev.filter((r) => r.id !== runId));
+    void deletePromptRun(runId)
+      .then(() => {
+        state.setStatusMessage('Background prompt deleted.');
+      })
+      .catch((err) => {
+        state.setStatusMessage(err instanceof Error ? err.message : 'Could not delete background prompt.');
       });
   };
 
@@ -343,6 +367,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             templates={zoneState.templates}
             focusedZoneId={focusedZoneId}
             promptRuns={promptRuns}
+            onDeletePromptRun={handleDeletePromptRun}
             onFocusZone={(zoneId) => setFocusedZoneId(zoneId)}
             onGenerateZone={(zone) => {
               setFocusedZoneId(zone.zoneId);

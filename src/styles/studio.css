@@ -1614,6 +1614,7 @@ dialog.hws-dialog::backdrop {
 }
 
 .hws-prompt-card {
+  position: relative;
   border-radius: 11px;
   border: 1px solid var(--hws-border);
   background: color-mix(in srgb, var(--hws-editor-bg) 82%, transparent);
@@ -1627,8 +1628,48 @@ dialog.hws-dialog::backdrop {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  padding-right: 1.4rem;
   font-size: 0.64rem;
   color: var(--hws-fg-subtle);
+}
+
+.hws-prompt-delete {
+  position: absolute;
+  top: 0.32rem;
+  right: 0.32rem;
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--hws-fg-subtle);
+  font-family: var(--hws-font-sans);
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+@media (hover: hover) {
+  .hws-prompt-delete:hover {
+    background: var(--hws-hover);
+    color: var(--hws-fg);
+  }
+}
+
+.hws-prompt-delete.is-confirming {
+  color: var(--hws-danger);
+  border-color: color-mix(in srgb, var(--hws-danger) 70%, transparent);
+  background: color-mix(in srgb, var(--hws-danger) 18%, transparent);
+}
+
+.hws-prompt-delete.is-confirming:hover {
+  background: color-mix(in srgb, var(--hws-danger) 28%, transparent);
+  color: var(--hws-danger);
 }
 
 .hws-prompt-kind {

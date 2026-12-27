@@ -20,6 +20,7 @@ interface NoctowlRailProps {
   templates: ZoneTemplates;
   focusedZoneId: string | null;
   promptRuns: PromptRun[];
+  onDeletePromptRun: (runId: string) => void;
   onFocusZone: (zoneId: string) => void;
   onGenerateZone: (zone: ZoneItem) => void;
   onGenerateAll: () => void;
@@ -45,6 +46,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
   templates,
   focusedZoneId,
   promptRuns,
+  onDeletePromptRun,
   onFocusZone,
   onGenerateZone,
   onGenerateAll,
@@ -140,6 +142,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
           templates={templates}
           focusedZoneId={focusedZoneId}
           promptRuns={promptRuns}
+          onDeletePromptRun={onDeletePromptRun}
           onFocusZone={onFocusZone}
           onGenerateZone={onGenerateZone}
           onGenerateAll={onGenerateAll}

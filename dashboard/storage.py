@@ -1134,6 +1134,12 @@ class StudioStorage:
             self.conn.commit()
         return self.get_prompt_run(run_id)
 
+    def delete_prompt_run(self, run_id: str) -> bool:
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM prompt_runs WHERE id = ?", (run_id,))
+            self.conn.commit()
+            return cur.rowcount > 0
+
     def get_prompt_run(self, run_id: str) -> Optional[dict[str, Any]]:
         with self._lock:
             row = self.conn.execute("SELECT * FROM prompt_runs WHERE id = ?", (run_id,)).fetchone()

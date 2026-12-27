@@ -423,6 +423,11 @@ export const runBackgroundPrompt = (docId: string | null, prompt: string, kind =
     timeoutMs: 240_000,
   });
 
+export const deletePromptRun = (runId: string) =>
+  studioRest<{ ok: boolean; id: string }>(`/prompts/${encodeURIComponent(runId)}`, {
+    method: 'DELETE',
+  });
+
 export const fetchPromptRuns = (docId: string | null, limit = 20) =>
   studioRest<{ runs: PromptRun[] }>(
     `/prompts?limit=${limit}${docId ? `&docId=${encodeURIComponent(docId)}` : ''}`

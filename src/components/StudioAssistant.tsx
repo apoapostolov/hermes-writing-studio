@@ -10,6 +10,7 @@ interface StudioAssistantContentProps {
   templates: ZoneTemplates;
   focusedZoneId: string | null;
   promptRuns: PromptRun[];
+  onDeletePromptRun: (runId: string) => void;
   onFocusZone: (zoneId: string) => void;
   onGenerateZone: (zone: ZoneItem) => void;
   onGenerateAll: () => void;
@@ -314,11 +315,41 @@ interface PromptCardProps {
   run: PromptRun;
   onCopy: (text: string) => void;
   onInsert: (text: string) => void;
+  onDelete: (runId: string) => void;
 }
 
-const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert }) => {
+const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert, onDelete }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [draft, setDraft] = useState(run.response || '');
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (confirmTimerRef.current !== null) window.clearTimeout(confirmTimerRef.current);
+    };
+  }, []);
+
+  const clearConfirm = () => {
+    if (confirmTimerRef.current !== null) {
+      window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = null;
+    }
+    setConfirmDelete(false);
+  };
+
+  const handleDeleteClick = () => {
+    if (confirmDelete) {
+      clearConfirm();
+      onDelete(run.id);
+      return;
+    }
+    setConfirmDelete(true);
+    confirmTimerRef.current = window.setTimeout(() => {
+      confirmTimerRef.current = null;
+      setConfirmDelete(false);
+    }, 3000);
+  };
 
   useEffect(() => {
     if (run.response && run.response !== draft) {
@@ -337,6 +368,17 @@ const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert }) => {
   const failed = run.status === 'error';
   return (
     <div ref={cardRef} className="hws-prompt-card" data-kind={run.kind}>
+      <button
+        type="button"
+        className={`hws-prompt-delete${confirmDelete ? ' is-confirming' : ''}`}
+        aria-label={confirmDelete ? 'Confirm delete background prompt' : 'Delete background prompt'}
+        title={confirmDelete ? 'Click again to delete' : 'Delete background prompt'}
+        aria-live="polite"
+        onBlur={clearConfirm}
+        onClick={handleDeleteClick}
+      >
+        &times;
+      </button>
       <div className="hws-prompt-card-head">
         <span className="hws-prompt-kind">{run.kind || 'prompt'}</span>
         <span className="hws-prompt-time">{formatClock(run.completedAt || run.createdAt)}</span>
@@ -392,6 +434,7 @@ export const StudioAssistantContent: React.FC<StudioAssistantContentProps> = ({
   templates,
   focusedZoneId,
   promptRuns,
+  onDeletePromptRun,
   onFocusZone,
   onGenerateZone,
   onGenerateAll,
@@ -417,13 +460,27 @@ export const StudioAssistantContent: React.FC<StudioAssistantContentProps> = ({
             <span>Background prompt</span>
             <span className="hws-fp-count">{promptRuns.length}</span>
           </div>
-          {latestRun && <PromptCard key={latestRun.id} run={latestRun} onCopy={onCopyPrompt} onInsert={onInsertPrompt} />}
+          {latestRun && (
+            <PromptCard
+              key={latestRun.id}
+              run={latestRun}
+              onCopy={onCopyPrompt}
+              onInsert={onInsertPrompt}
+              onDelete={onDeletePromptRun}
+            />
+          )}
           {olderRuns.length > 0 && (
             <details className="hws-fp-history-disclosure">
               <summary>Prompt history ({olderRuns.length})</summary>
               <div className="hws-fp-older">
                 {olderRuns.map((run) => (
-                  <PromptCard key={run.id} run={run} onCopy={onCopyPrompt} onInsert={onInsertPrompt} />
+                  <PromptCard
+                    key={run.id}
+                    run={run}
+                    onCopy={onCopyPrompt}
+                    onInsert={onInsertPrompt}
+                    onDelete={onDeletePromptRun}
+                  />
                 ))}
               </div>
             </details>
