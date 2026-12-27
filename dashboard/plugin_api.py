@@ -9,6 +9,7 @@ import hmac
 import importlib.util
 import json
 import os
+import re
 import sys
 import threading
 import types
@@ -143,6 +144,7 @@ def _llm_complete(
     active route instead of failing the generation.
     """
     _ = thinking
+    task_key = _assistant_mod.thinking_task_key(thinking) if thinking else None
     ctx = None
     getter = getattr(_storage_mod, "plugin_context", None)
     if callable(getter):
@@ -162,13 +164,29 @@ def _llm_complete(
         overrides["provider"] = provider
     if model:
         overrides["model"] = model
-    try:
-        res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout, **overrides)
-    except Exception as exc:
-        trust_error = exc.__class__.__name__ == "PluginLlmTrustError" or "cannot override" in str(exc).lower()
-        if not overrides or not trust_error:
+    if task_key:
+        overrides["task"] = task_key
+    route_attempts: list[dict[str, Any]] = []
+    if overrides:
+        route_attempts.append(overrides)
+        if "task" in overrides:
+            without_task = {k: v for k, v in overrides.items() if k != "task"}
+            if without_task:
+                route_attempts.append(without_task)
+    route_attempts.append({})
+    last_exc: Optional[Exception] = None
+    for opts in route_attempts:
+        try:
+            res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout, **opts)
+            break
+        except Exception as exc:
+            trust_error = exc.__class__.__name__ == "PluginLlmTrustError" or "cannot override" in str(exc).lower()
+            if opts and trust_error:
+                last_exc = exc
+                continue
             raise
-        res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout)
+    else:  # pragma: no cover - all attempts raise
+        raise last_exc or RuntimeError("Background generation could not route to a model.")
     text = getattr(res, "text", None)
     if text is None and isinstance(res, dict):
         text = res.get("text")
@@ -260,6 +278,8 @@ class AssistantUpdateBody(BaseModel):
     thinking: Optional[str] = None
     templateSkills: Optional[list[str]] = None
     coreSkill: Optional[str] = None
+    voiceSamples: Optional[str] = None
+    factNotes: Optional[str] = None
 
 
 class AssistantMemoryBody(BaseModel):
@@ -274,6 +294,11 @@ class ZoneGenerateBody(BaseModel):
     previousText: str = ""
     sizeId: Optional[str] = None
     styleId: Optional[str] = None
+    constraint: Optional[str] = None
+
+
+class ZoneConstraintBody(BaseModel):
+    constraint: str = ""
 
 
 class ZoneTemplateBody(BaseModel):
@@ -302,7 +327,7 @@ class PromptBody(BaseModel):
 
 @router.get("/health")
 def get_health():
-    return {"ok": True, "standard": "AIP/0.1", "version": "0.1.0"}
+    return {"ok": True, "standard": "AIP/0.1", "version": "1.0.0"}
 
 
 @router.get("/focus")
@@ -486,6 +511,11 @@ def delete_document(doc_id: str):
 @router.get("/skills")
 def get_skills():
     return {"skills": _assistant_mod.list_skills()}
+
+
+@router.get("/assistant/presets")
+def get_assistant_presets():
+    return {"presets": _assistant_mod.list_presets()}
 
 
 @router.get("/documents/{doc_id}/assistant")
@@ -831,6 +861,11 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         if payload.styleId is not None
         else ((existing or {}).get("styleId") or "")
     )
+    constraint = (
+        (payload.constraint or "").strip()
+        if payload.constraint is not None
+        else ((existing or {}).get("constraint") or "")
+    )
     size_tpl = None
     style_tpl = None
     if size_id:
@@ -850,6 +885,7 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         previous_text=(payload.previousText or "").strip() or None,
         size_instruction=size_tpl["instruction"] if size_tpl else None,
         style_instruction=style_tpl["instruction"] if style_tpl else None,
+        constraint=constraint or None,
         assistant_context=assistant.get("promptContext") or None,
     )
     max_tokens = int(size_tpl.get("maxTokens") or 700) if size_tpl else 700
@@ -902,6 +938,20 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         pass
     _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
     return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/constraint")
+def update_zone_constraint(doc_id: str, zone_id: str, payload: ZoneConstraintBody):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    zone = storage.set_zone_constraint(zone_id, payload.constraint)
+    if zone is None:
+        raise HTTPException(status_code=404, detail=f"Zone {zone_id!r} not found")
+    storage.append_audit_log(
+        "zone.constraint", "user", doc_id, "allowed", {"zoneId": zone_id, "chars": len(zone.get("constraint") or "")}
+    )
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone}
 
 
 def _zone_move(doc_id: str, zone_id: str, direction: str):
@@ -1074,6 +1124,71 @@ def list_background_prompts(docId: str = "", limit: int = 20):
     storage, _, _ = _runtime()
     doc_id = (docId or "").strip() or None
     return {"runs": storage.list_prompt_runs(doc_id=doc_id, limit=min(max(limit, 1), 100))}
+
+
+@router.post("/documents/{doc_id}/suggest-blocks")
+def suggest_ai_blocks(doc_id: str):
+    storage, authority, _ = _runtime()
+    row, doc_node = authority.get_or_create_document(doc_id)
+    title = row["title"]
+    doc_text = _zone_mod.document_plain_text(doc_node)
+    assistant = _assistant_mod.prompt_context(storage, doc_id, doc_node, title)
+    system = (
+        "You are Hermes Writing Studio's AI content-block planner. Read the draft and find lazy, "
+        "generic, vague, unearned, or placeholder analysis that would be better delegated to an AI "
+        "content block while the writer keeps their own human sentences. Return STRICT JSON only: "
+        '{"suggestions":[{"quote":"exact consecutive substring from the draft","instruction":"imperative instruction for the replacement block","reason":"short reason this passage is weak"}]}. '
+        "Rules: quote MUST be copied verbatim from the draft (1-3 sentences, no braces); do not quote "
+        "an existing {instruction} placeholder; max 6 suggestions; instructions should name the analysis "
+        "to produce and any constraints (short, concrete, no invented numbers). Match the writer's VOICE "
+        "PROFILE and respect ground-truth notes; never invent sources."
+    )
+    user = (
+        f"DOCUMENT TITLE:\n{title}\n\n"
+        f"WHOLE DOCUMENT:\n{_zone_mod.document_plain_text(doc_node)[:12000] or '(empty document)'}"
+    )
+    if assistant.get("promptContext"):
+        user += "\n\nASSISTANT CONTEXT (voice profile, facts, template):\n" + str(assistant["promptContext"])[:14000]
+    try:
+        raw = _llm_complete(
+            [{"role": "system", "content": system}, {"role": "user", "content": user}],
+            max_tokens=1200,
+            timeout=120.0,
+            provider=assistant.get("provider") or None,
+            model=assistant.get("model") or None,
+            thinking=assistant.get("thinking") or None,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"AI block suggestions failed: {exc}") from exc
+    clean = raw.strip()
+    if clean.startswith("```"):
+        clean = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", clean).strip()
+    start, end = clean.find("{"), clean.rfind("}")
+    if start < 0 or end <= start:
+        raise HTTPException(status_code=502, detail="The model did not return JSON block suggestions.")
+    try:
+        data = json.loads(clean[start : end + 1])
+    except Exception as exc:
+        raise HTTPException(status_code=502, detail="The model returned malformed block suggestions.") from exc
+    suggestions: list[dict[str, str]] = []
+    raw_items = data.get("suggestions") if isinstance(data, dict) else []
+    for item in raw_items if isinstance(raw_items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        quote = re.sub(r"\s+", " ", str(item.get("quote") or "")).strip()
+        instruction = re.sub(r"\s+", " ", str(item.get("instruction") or "")).strip()[:280]
+        reason = str(item.get("reason") or "").strip()[:200]
+        if not quote or not instruction:
+            continue
+        if quote not in doc_text:
+            continue
+        if len(suggestions) >= 6:
+            break
+        suggestions.append({"quote": quote, "instruction": instruction, "reason": reason})
+    storage.append_audit_log(
+        "doc.suggest_blocks", "background", doc_id, "allowed", {"count": len(suggestions)}
+    )
+    return {"ok": True, "suggestions": suggestions}
 
 
 @router.delete("/prompts/{run_id}")

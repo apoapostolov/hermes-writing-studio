@@ -32,6 +32,16 @@ _THINKING_LABELS = [
     ("max", "Max"),
     ("ultra", "Ultra"),
 ]
+THINKING_VALUES = tuple(value for value, _label in _THINKING_LABELS if value)
+ASSISTANT_PRESETS: list[dict[str, Any]] = [
+    {
+        "id": "linkedin-post",
+        "name": "LinkedIn post",
+        "description": "Bundled LinkedIn core soul skill for feed-ready posts: sharp hook, concrete insight, conversational professional voice.",
+        "templateSkills": ["linkedin"],
+        "coreSkill": "linkedin",
+    }
+]
 _SKILL_BODY_MAX = 6000
 _SKILL_CONTEXT_MAX = 11000
 _MEMORY_CONTEXT_MAX = 5000
@@ -50,6 +60,28 @@ def _clip(text: str, limit: int) -> str:
 
 def thinking_levels() -> list[dict[str, str]]:
     return [{"id": value, "label": label} for value, label in _THINKING_LABELS]
+
+
+def thinking_task_key(level: str) -> Optional[str]:
+    clean = (level or "").strip().lower()
+    return f"writing_studio_{clean}" if clean in THINKING_VALUES else None
+
+
+def list_presets() -> list[dict[str, Any]]:
+    return [dict(p) for p in ASSISTANT_PRESETS]
+
+
+def route_capabilities() -> dict[str, bool]:
+    """Whether the host has granted this plugin provider/model route overrides."""
+    result = {"provider": False, "model": False}
+    try:
+        from hermes_cli.plugin_capabilities import plugin_capability_granted  # type: ignore
+
+        result["provider"] = bool(plugin_capability_granted("writing-studio", "llm.provider_override"))
+        result["model"] = bool(plugin_capability_granted("writing-studio", "llm.model_override"))
+    except Exception:
+        pass
+    return result
 
 
 def _plugin_dir() -> Path:
@@ -189,15 +221,37 @@ def _normalize_skills(raw: Any, fallback: list[str]) -> list[str]:
     return out
 
 
-def _memory_meta(doc_id: str, content: str, *, auto: bool, updated_at: str, generated_count: int = 0) -> dict[str, Any]:
+def _memory_meta(
+    doc_id: str,
+    content: str,
+    *,
+    auto: bool,
+    updated_at: str,
+    generated_count: int = 0,
+    voice_count: int = 0,
+) -> dict[str, Any]:
     path = memory_path(doc_id)
     clean = content or ""
     preview = ""
-    for line in clean.splitlines():
-        stripped = line.strip()
-        if stripped and not stripped.startswith("#") and not stripped.startswith(">") and not stripped.startswith("_"):
-            preview = stripped
-            break
+    for section in ("## Voice profile (from your writing)", "## Information from generated posts"):
+        idx = clean.find(section)
+        if idx >= 0:
+            for line in clean[idx + len(section) :].splitlines():
+                stripped = line.strip()
+                if stripped.startswith("## "):
+                    break
+                if stripped and not stripped.startswith("#") and not stripped.startswith(">") and not stripped.startswith("_"):
+                    if not stripped.startswith("- Document:") and not stripped.startswith("- Core soul:") and not stripped.startswith("- Template skills:") and not stripped.startswith("- Updated:") and not stripped.startswith("- Generated posts"):
+                        preview = stripped.lstrip("- ").strip()
+                        break
+            if preview:
+                break
+    if not preview:
+        for line in clean.splitlines():
+            stripped = line.strip()
+            if stripped and not stripped.startswith(("#", ">", "_")) and not stripped.startswith("- Document:"):
+                preview = stripped.lstrip("- ").strip()
+                break
     return {
         "path": str(path),
         "filename": path.name,
@@ -207,6 +261,7 @@ def _memory_meta(doc_id: str, content: str, *, auto: bool, updated_at: str, gene
         "updatedAt": updated_at,
         "auto": bool(auto),
         "generatedCount": generated_count,
+        "voiceCount": voice_count,
     }
 
 
@@ -274,6 +329,106 @@ def _generated_zone_texts(storage: Any, doc_id: str) -> list[str]:
     return out
 
 
+def _walk_human_text(doc: Optional[dict[str, Any]]) -> list[str]:
+    """The writer's own prose in the draft (typed/human/dictated, not AI or pasted)."""
+    segments: list[str] = []
+    if not isinstance(doc, dict):
+        return segments
+
+    def collect(node: Any) -> str:
+        if not isinstance(node, dict):
+            return ""
+        if node.get("type") == "text":
+            marks = node.get("marks") or []
+            names = {str(m.get("type") or "") for m in marks if isinstance(m, dict)}
+            if names & {"aiProvenance", "pastedProvenance", "aiZone"}:
+                return ""
+            return str(node.get("text") or "")
+        if node.get("type") == "hardBreak":
+            return " "
+        return "".join(collect(child) for child in (node.get("content") or []))
+
+    def walk(node: Any) -> None:
+        if not isinstance(node, dict):
+            return
+        if node.get("type") in ("paragraph", "heading", "blockquote", "listItem"):
+            text = re.sub(r"\s+", " ", collect(node)).strip()
+            if text and not re.fullmatch(r"\{[^{}]+\}", text) and text not in segments:
+                segments.append(text)
+        for child in node.get("content") or []:
+            walk(child)
+
+    walk(doc)
+    return segments
+
+
+def _manual_zone_edits(storage: Any, doc_id: str) -> list[str]:
+    """User-edited zone generations: accepted manual rewrites are voice samples."""
+    out: list[str] = []
+    try:
+        zones = storage.list_zones(doc_id)
+    except Exception:
+        return out
+    for zone in zones or []:
+        rec = zone.get("record") if isinstance(zone.get("record"), dict) else zone
+        for generation in (rec or {}).get("generations") or []:
+            if str(generation.get("source") or "") != "manual":
+                continue
+            text = re.sub(r"\s+", " ", str(generation.get("text") or "")).strip()
+            if text and not re.fullmatch(r"\{[^{}]+\}", text) and text not in out:
+                out.append(text)
+    return out
+
+
+def _sample_chunks(raw: str) -> list[str]:
+    chunks = []
+    for chunk in re.split(r"\n\s*\n", raw or ""):
+        clean = re.sub(r"\s+", " ", chunk).strip()
+        if clean and clean not in chunks:
+            chunks.append(clean)
+    return chunks
+
+
+def _style_signals(samples: list[str]) -> list[str]:
+    text = "\n".join(samples).strip()
+    if not text:
+        return ["- No human voice samples yet. Add past posts in Memories or write human paragraphs in the draft."]
+    words = re.findall(r"[A-Za-z0-9’']+", text)
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?])\s+", text) if s.strip()]
+    sent_count = max(1, len(sentences))
+    word_count = max(1, len(words))
+    short_sentences = sum(1 for s in sentences if len(re.findall(r"[A-Za-z0-9’']+", s)) < 8)
+    contractions = len(re.findall(r"\b\w+['’](?:t|re|ve|ll|d|m)\b", text, flags=re.IGNORECASE))
+    questions = text.count("?")
+    first_person = len(re.findall(r"\b(?:I|I'm|I've|I'd|I'll|me|my|we|our)\b", text))
+    emojis = len(re.findall(r"[\U0001F300-\U0001FAFF\u2600-\u27BF]", text))
+    return [
+        f"- Rhythm: about {word_count / sent_count:.1f} words per sentence across {len(samples)} sample(s).",
+        f"- Short-sentence share: {round(short_sentences / sent_count * 100)}% under 8 words; questions: {questions}.",
+        f"- Contractions: {contractions} ({round(contractions / word_count * 100, 1)} per 100 words); first-person references: {first_person}.",
+        f"- Emoji: {emojis} across samples.",
+        "- Use these samples as the voice target: borrow rhythm, vocabulary, bluntness, and formatting; never copy their exact claims into new analysis.",
+    ]
+
+
+def _voice_profile_parts(
+    *,
+    doc: Optional[dict[str, Any]],
+    storage: Any,
+    doc_id: str,
+    voice_samples: str,
+) -> tuple[list[str], list[str], list[str]]:
+    pasted = _sample_chunks(voice_samples)
+    human_doc = _walk_human_text(doc)
+    manual = _manual_zone_edits(storage, doc_id)
+    combined: list[str] = []
+    for item in [*pasted, *human_doc, *manual]:
+        if item and item not in combined:
+            combined.append(item)
+    samples_for_file = combined[:8]
+    return samples_for_file, _style_signals(combined), combined
+
+
 def build_memory_content(
     *,
     doc_id: str,
@@ -282,34 +437,59 @@ def build_memory_content(
     storage: Any,
     template_skills: list[str],
     core_skill: str,
-) -> tuple[str, int]:
+    voice_samples: str = "",
+    fact_notes: str = "",
+) -> tuple[str, int, int]:
     segments = _walk_generated_text(doc)
     for text in _generated_zone_texts(storage, doc_id):
         if text not in segments:
             segments.append(text)
     segments = segments[:8]
+    voice_items, signals, all_voice = _voice_profile_parts(
+        doc=doc, storage=storage, doc_id=doc_id, voice_samples=voice_samples
+    )
     now = _utc_now()
     lines = [
         "# Studio Memory",
         "",
-        "> Special Writing Studio memory file derived from generated posts in this document. "
-        "It is refreshed automatically while auto mode is on; edit it to add durable facts or preferences.",
+        "> Special Writing Studio memory file. The voice profile is derived from your own writing; the generated-post section is continuity context only and must not drive your style.",
         "",
         f"- Document: {title or doc_id}",
         f"- Core soul: {core_skill or 'none'}",
         f"- Template skills: {', '.join(template_skills) if template_skills else 'none'}",
         f"- Updated: {now}",
+        f"- Voice samples captured: {len(all_voice)}",
         f"- Generated posts captured: {len(segments)}",
         "",
+        "## Voice profile (from your writing)",
+        "### Style signals",
+        *signals,
+        "### Voice samples (your words)",
+    ]
+    if voice_items:
+        for sample in voice_items:
+            lines.append(f"- {_clip(sample, 520)}")
+    else:
+        lines.append("- No human voice samples yet. Add past posts in Memories or write human paragraphs here.")
+    lines += [
+        "",
         "## Information from generated posts",
+        "Use these for continuity and facts only; do not imitate AI phrasing.",
     ]
     if segments:
         for seg in segments:
             lines.append(f"- {_clip(seg, 420)}")
     else:
-        lines.append("- No generated posts yet. Generate an inline AI zone or draft a section to populate this memory file.")
+        lines.append("- No generated posts yet. Generate an inline AI zone or draft a section to populate this section.")
+    lines += ["", "## Ground-truth notes"]
+    notes = (fact_notes or "").strip()
+    if notes:
+        for line in notes.splitlines():
+            lines.append(f"- {line.strip()}" if line.strip() else "")
+    else:
+        lines.append("- No fact notes yet. Add verified facts, figures, and sources in Memories.")
     lines.append("")
-    return "\n".join(lines), len(segments)
+    return "\n".join(lines), len(segments), len(all_voice)
 
 
 def _default_row() -> dict[str, Any]:
@@ -320,6 +500,8 @@ def _default_row() -> dict[str, Any]:
         "thinking": "",
         "template_skills": list(DEFAULT_TEMPLATE_SKILLS),
         "core_skill": DEFAULT_CORE_SKILL,
+        "voice_samples": "",
+        "fact_notes": "",
         "memory_text": "",
         "memory_updated_at": "",
         "memory_auto": 1,
@@ -336,7 +518,11 @@ def _row_from_storage(storage: Any, doc_id: str) -> dict[str, Any]:
     base = _default_row()
     base["doc_id"] = doc_id
     if isinstance(row, dict):
-        for key in ("provider", "model", "thinking", "template_skills", "core_skill", "memory_text", "memory_updated_at", "memory_auto", "updated_at"):
+        for key in (
+            "provider", "model", "thinking", "template_skills", "core_skill",
+            "voice_samples", "fact_notes", "memory_text", "memory_updated_at",
+            "memory_auto", "updated_at",
+        ):
             if key in row and row[key] is not None:
                 base[key] = row[key]
     skills = base.get("template_skills")
@@ -365,9 +551,12 @@ def _public_config(doc_id: str, row: dict[str, Any], memory: dict[str, Any]) -> 
         "thinking": str(row.get("thinking") or ""),
         "templateSkills": list(row.get("template_skills") or []),
         "coreSkill": str(row.get("core_skill") or ""),
+        "voiceSamples": str(row.get("voice_samples") or ""),
+        "factNotes": str(row.get("fact_notes") or ""),
         "memory": memory,
         "updatedAt": str(row.get("updated_at") or ""),
         "thinkingLevels": thinking_levels(),
+        "routeCapabilities": route_capabilities(),
     }
 
 
@@ -388,13 +577,15 @@ def ensure_memory(
         except OSError:
             content = str(row.get("memory_text") or "")
     elif derive_if_missing:
-        content, count = build_memory_content(
+        content, count, voice_count = build_memory_content(
             doc_id=doc_id,
             title=title,
             doc=doc,
             storage=storage,
             template_skills=list(row.get("template_skills") or []),
             core_skill=str(row.get("core_skill") or ""),
+            voice_samples=str(row.get("voice_samples") or ""),
+            fact_notes=str(row.get("fact_notes") or ""),
         )
         try:
             path.write_text(content, encoding="utf-8")
@@ -406,12 +597,19 @@ def ensure_memory(
     else:
         content = str(row.get("memory_text") or "")
     generated_count = _count_generated_posts(storage, doc_id, doc)
+    _voice_items, _signals, all_voice = _voice_profile_parts(
+        doc=doc,
+        storage=storage,
+        doc_id=doc_id,
+        voice_samples=str(row.get("voice_samples") or ""),
+    )
     return _memory_meta(
         doc_id,
         content,
         auto=bool(row.get("memory_auto", True)),
         updated_at=str(row.get("memory_updated_at") or ""),
         generated_count=generated_count,
+        voice_count=len(all_voice),
     )
 
 
@@ -437,6 +635,8 @@ def load_assistant(storage: Any, doc_id: str, doc: Optional[dict[str, Any]], tit
             thinking=row["thinking"],
             template_skills=row["template_skills"],
             core_skill=row["core_skill"],
+            voice_samples=row["voice_samples"],
+            fact_notes=row["fact_notes"],
             memory_text=memory["content"],
             memory_updated_at=memory["updatedAt"],
             memory_auto=memory["auto"],
@@ -464,6 +664,10 @@ def update_assistant(
         row["template_skills"] = _normalize_skills(patch["templateSkills"], [])
     if "coreSkill" in patch and patch["coreSkill"] is not None:
         row["core_skill"] = str(patch["coreSkill"]).strip()[:200]
+    if "voiceSamples" in patch and patch["voiceSamples"] is not None:
+        row["voice_samples"] = str(patch["voiceSamples"])[:40000]
+    if "factNotes" in patch and patch["factNotes"] is not None:
+        row["fact_notes"] = str(patch["factNotes"])[:40000]
     skills = row["template_skills"]
     core = row["core_skill"]
     if core and core not in skills:
@@ -472,7 +676,32 @@ def update_assistant(
         core = skills[0]
     row["template_skills"] = skills
     row["core_skill"] = core
-    memory = ensure_memory(storage, doc_id, title, doc, row, derive_if_missing=True)
+    if row.get("memory_auto", True):
+        memory = ensure_memory(storage, doc_id, title, doc, row, derive_if_missing=False)
+        content, generated_count, voice_count = build_memory_content(
+            doc_id=doc_id,
+            title=title,
+            doc=doc,
+            storage=storage,
+            template_skills=skills,
+            core_skill=core,
+            voice_samples=str(row.get("voice_samples") or ""),
+            fact_notes=str(row.get("fact_notes") or ""),
+        )
+        path = memory_path(doc_id)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            path.write_text(content, encoding="utf-8")
+        except OSError:
+            pass
+        now = _utc_now()
+        row["memory_text"] = content
+        row["memory_updated_at"] = now
+        memory = _memory_meta(
+            doc_id, content, auto=True, updated_at=now, generated_count=generated_count, voice_count=voice_count
+        )
+    else:
+        memory = ensure_memory(storage, doc_id, title, doc, row, derive_if_missing=False)
     storage.save_document_assistant(
         doc_id,
         provider=row["provider"],
@@ -480,6 +709,8 @@ def update_assistant(
         thinking=row["thinking"],
         template_skills=skills,
         core_skill=core,
+        voice_samples=row["voice_samples"],
+        fact_notes=row["fact_notes"],
         memory_text=memory["content"],
         memory_updated_at=memory["updatedAt"],
         memory_auto=memory["auto"],
@@ -507,22 +738,17 @@ def set_memory_content(storage: Any, doc_id: str, content: str) -> dict[str, Any
         thinking=row["thinking"],
         template_skills=row["template_skills"],
         core_skill=row["core_skill"],
+        voice_samples=row["voice_samples"],
+        fact_notes=row["fact_notes"],
         memory_text=clean,
         memory_updated_at=now,
         memory_auto=False,
     )
-    doc = None
-    return {
-        "docId": doc_id,
-        "provider": row["provider"],
-        "model": row["model"],
-        "thinking": row["thinking"],
-        "templateSkills": row["template_skills"],
-        "coreSkill": row["core_skill"],
-        "memory": _memory_meta(doc_id, clean, auto=False, updated_at=now, generated_count=0),
-        "updatedAt": now,
-        "thinkingLevels": thinking_levels(),
-    }
+    return _public_config(
+        doc_id,
+        row,
+        _memory_meta(doc_id, clean, auto=False, updated_at=now, generated_count=0, voice_count=0),
+    )
 
 
 def refresh_memory(
@@ -536,13 +762,15 @@ def refresh_memory(
     row = _row_from_storage(storage, doc_id)
     if only_if_auto and not row.get("memory_auto", True):
         return ensure_memory(storage, doc_id, title, doc, row, derive_if_missing=False)
-    content, count = build_memory_content(
+    content, count, voice_count = build_memory_content(
         doc_id=doc_id,
         title=title,
         doc=doc,
         storage=storage,
         template_skills=list(row.get("template_skills") or []),
         core_skill=str(row.get("core_skill") or ""),
+        voice_samples=str(row.get("voice_samples") or ""),
+        fact_notes=str(row.get("fact_notes") or ""),
     )
     path = memory_path(doc_id)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -560,21 +788,17 @@ def refresh_memory(
         thinking=row["thinking"],
         template_skills=row["template_skills"],
         core_skill=row["core_skill"],
+        voice_samples=row["voice_samples"],
+        fact_notes=row["fact_notes"],
         memory_text=content,
         memory_updated_at=now,
         memory_auto=True,
     )
-    return {
-        "docId": doc_id,
-        "provider": row["provider"],
-        "model": row["model"],
-        "thinking": row["thinking"],
-        "templateSkills": row["template_skills"],
-        "coreSkill": row["core_skill"],
-        "memory": _memory_meta(doc_id, content, auto=True, updated_at=now, generated_count=count),
-        "updatedAt": now,
-        "thinkingLevels": thinking_levels(),
-    }
+    return _public_config(
+        doc_id,
+        row,
+        _memory_meta(doc_id, content, auto=True, updated_at=now, generated_count=count, voice_count=voice_count),
+    )
 
 
 def delete_memory_file(doc_id: str) -> None:
@@ -608,8 +832,15 @@ def prompt_context(
             else:
                 parts.append(f"--- {label}: {skill_name} ---\n(Skill {skill_name!r} is not installed in this profile.)")
     if memory.get("content"):
-        parts.append(f"--- DOCUMENT MEMORY ({memory.get('relativePath')}) ---\n" + _clip(memory["content"], _MEMORY_CONTEXT_MAX))
-    context = _clip("\n\n".join(parts), _SKILL_CONTEXT_MAX + _MEMORY_CONTEXT_MAX + 400)
+        parts.append(
+            "--- DOCUMENT MEMORY & VOICE PROFILE "
+            + f"({memory.get('relativePath')}) ---\n"
+            + "Treat the Voice profile (from the writer's own words) as the authoritative style target. "
+            + "Use Information from generated posts for continuity/facts only, never as style imitation. "
+            + "Treat Ground-truth notes as verified facts; do not invent numbers, sources, or quotes.\n"
+            + _clip(memory["content"], _MEMORY_CONTEXT_MAX)
+        )
+    context = _clip("\n\n".join(parts), _SKILL_CONTEXT_MAX + _MEMORY_CONTEXT_MAX + 600)
     return {
         "promptContext": context,
         "provider": str(row.get("provider") or ""),

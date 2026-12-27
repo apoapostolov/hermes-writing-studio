@@ -28,6 +28,7 @@ import type { ZonePatch } from '../hooks/useZones.ts';
 import { outline as extractOutline, provenanceStats, type OutlineItem, type ProvenanceStats } from '../shared/blocks.ts';
 import { useStudioVoice } from '../hooks/useStudioVoice.ts';
 import { StudioToolbar } from './StudioToolbar.tsx';
+import { ModalDialog } from './ModalDialog.tsx';
 import { WandIcon } from './Icons.tsx';
 
 export const $dictateTrigger = atom<number>(0);
@@ -44,6 +45,54 @@ export interface HeadingFocusRequest {
   seq: number;
 }
 
+export interface ZoneInsertRequest {
+  seq: number;
+  quote?: string;
+  instruction?: string;
+}
+
+function findQuoteRangeInDoc(doc: PMNode, quote: string): { from: number; to: number } | null {
+  const needle = quote.replace(/\s+/g, ' ').trim();
+  if (!needle) return null;
+  const chars: Array<{ pos: number | null }> = [];
+  let norm = '';
+  const push = (ch: string, pos: number | null) => {
+    if (/\s/.test(ch)) {
+      if (norm.endsWith(' ')) return;
+      norm += ' ';
+      chars.push({ pos: null });
+      return;
+    }
+    norm += ch;
+    chars.push({ pos });
+  };
+  doc.descendants((node, pos) => {
+    if (node.isText) {
+      if (norm.length && !norm.endsWith(' ')) {
+        norm += ' ';
+        chars.push({ pos: null });
+      }
+      const text = node.text || '';
+      for (let i = 0; i < text.length; i += 1) push(text[i], pos + i);
+    } else if (node.type.name === 'hardBreak') {
+      push(' ', null);
+    }
+  });
+  const idx = norm.indexOf(needle);
+  if (idx < 0) return null;
+  let first = -1;
+  let last = -1;
+  for (let i = idx; i < idx + needle.length && i < chars.length; i += 1) {
+    const pos = chars[i]?.pos;
+    if (pos !== null && pos !== undefined) {
+      if (first < 0) first = pos;
+      last = pos;
+    }
+  }
+  if (first < 0 || last < 0 || last < first) return null;
+  return { from: first, to: last + 1 };
+}
+
 interface StudioEditorProps {
   docId: string;
   title: string;
@@ -51,6 +100,7 @@ interface StudioEditorProps {
   stats: ProvenanceStats;
   saveState: 'idle' | 'saving' | 'saved' | 'error';
   focusHeadingRequest?: HeadingFocusRequest | null;
+  zoneInsertRequest?: ZoneInsertRequest | null;
   onTitleChange: (title: string) => void;
   onChange: (content: Record<string, unknown>, stats: ProvenanceStats) => void;
   onOutlineChange: (outline: OutlineItem[]) => void;
@@ -68,6 +118,7 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   stats,
   saveState,
   focusHeadingRequest,
+  zoneInsertRequest,
   onTitleChange,
   onChange,
   onOutlineChange,
@@ -82,6 +133,10 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
   const dictateSignal = useValue($dictateTrigger);
   const [provenanceLens, setProvenanceLens] = useState(false);
   const [lastDictated, setLastDictated] = useState('');
+  const [aiBlockOpen, setAiBlockOpen] = useState(false);
+  const [aiBlockInstruction, setAiBlockInstruction] = useState('');
+  const aiBlockRangeRef = useRef<{ from: number; to: number; text: string } | null>(null);
+  const appliedZoneInsertSeqRef = useRef(0);
   const selectionCbRef = useRef(onSelectionChange);
   selectionCbRef.current = onSelectionChange;
   const zoneClickCbRef = useRef(onZoneClick);
@@ -356,10 +411,73 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
     editor.view.dispatch(tr);
   }, [editor]);
 
+  const replaceRangeWithZone = useCallback(
+    (from: number, to: number, instruction: string) => {
+      if (!editor) return;
+      const clean = instruction.replace(/\s+/g, ' ').trim().slice(0, 260);
+      if (!clean) return;
+      const docSize = editor.state.doc.content.size;
+      const safeFrom = Math.max(0, Math.min(from, docSize));
+      const safeTo = Math.max(safeFrom, Math.min(to, docSize));
+      const zoneMarkType = editor.state.schema.marks[ZONE_MARK];
+      if (!zoneMarkType) return;
+      const placeholder = `{${clean}}`;
+      const attrs = makeZoneAttrs(clean);
+      const tr = editor.state.tr.replaceWith(
+        safeFrom,
+        safeTo,
+        editor.state.schema.text(placeholder, [zoneMarkType.create(attrs)])
+      );
+      editor.view.dispatch(tr);
+      editor.commands.focus();
+    },
+    [editor]
+  );
+
+  const openAiBlockPrompt = useCallback(() => {
+    if (!editor) return;
+    const { from, to, empty } = editor.state.selection;
+    if (empty || to <= from) return;
+    const text = editor.state.doc.textBetween(from, to, ' ').replace(/\s+/g, ' ').trim();
+    if (!text) return;
+    aiBlockRangeRef.current = { from, to, text };
+    setAiBlockInstruction(text.slice(0, 220));
+    setAiBlockOpen(true);
+  }, [editor]);
+
+  const confirmAiBlock = () => {
+    const range = aiBlockRangeRef.current;
+    if (!range) return;
+    replaceRangeWithZone(range.from, range.to, aiBlockInstruction.trim() || range.text);
+    aiBlockRangeRef.current = null;
+    setAiBlockOpen(false);
+    setAiBlockInstruction('');
+  };
+
+  useEffect(() => {
+    if (!editor || !zoneInsertRequest) return;
+    if (zoneInsertRequest.seq === appliedZoneInsertSeqRef.current) return;
+    appliedZoneInsertSeqRef.current = zoneInsertRequest.seq;
+    let range: { from: number; to: number } | null = null;
+    if (zoneInsertRequest.quote) {
+      range = findQuoteRangeInDoc(editor.state.doc, zoneInsertRequest.quote);
+    } else {
+      const { from, to, empty } = editor.state.selection;
+      if (!empty && to > from) range = { from, to };
+    }
+    if (!range) return;
+    replaceRangeWithZone(
+      range.from,
+      range.to,
+      zoneInsertRequest.instruction || zoneInsertRequest.quote || 'expand this analysis'
+    );
+  }, [editor, zoneInsertRequest, replaceRangeWithZone]);
+
   if (!editor) return null;
 
   const showVoiceStrip = voice.isListening || voice.isTranscribing || Boolean(voice.error) || Boolean(lastDictated);
   const saveLabel = saveState === 'saving' ? 'Saving...' : saveState === 'error' ? 'Offline' : 'Saved';
+  const hasSelection = !editor.state.selection.empty;
 
   return (
     <div className="hws-main">
@@ -369,6 +487,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
         provenanceLens={provenanceLens}
         onToggleProvenanceLens={() => setProvenanceLens((v) => !v)}
         onClearFormattingSafe={clearFormattingSafe}
+        hasSelection={hasSelection}
+        onConvertSelection={openAiBlockPrompt}
         voiceSupported={voice.isSupported}
         voiceListening={voice.isListening}
         voiceTranscribing={voice.isTranscribing}
@@ -474,6 +594,48 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
 
         <EditorContent editor={editor} />
       </div>
+
+      <ModalDialog isOpen={aiBlockOpen} onClose={() => setAiBlockOpen(false)} titleId="hws-ai-block-dialog-title">
+        <div className="hws-dialog-header">
+          <h3 id="hws-ai-block-dialog-title">Convert selection to AI content block</h3>
+          <button type="button" className="hws-btn" onClick={() => setAiBlockOpen(false)}>
+            Close
+          </button>
+        </div>
+        <div className="hws-dialog-body">
+          <p className="hws-template-help">
+            Replace the selected passage with an inline <code>{'{instruction}'}</code> block. Keep your sentence if
+            you want it; the selected text becomes the starting instruction—tighten it to say what the AI should write.
+          </p>
+          <p className="hws-ai-block-selected">
+            “{aiBlockRangeRef.current?.text.slice(0, 240) || ''}”
+          </p>
+          <label className="hws-memory-field">
+            <span className="hws-assistant-label">Instruction for the AI block</span>
+            <textarea
+              className="hws-memory-textarea"
+              aria-label="Instruction for the AI content block"
+              rows={4}
+              value={aiBlockInstruction}
+              onChange={(e) => setAiBlockInstruction(e.target.value)}
+              placeholder="e.g. explain the valuation logic in my voice with one concrete example"
+            />
+          </label>
+        </div>
+        <div className="hws-dialog-footer">
+          <button type="button" className="hws-btn" onClick={() => setAiBlockOpen(false)}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="hws-btn hws-btn-primary"
+            disabled={!aiBlockInstruction.trim()}
+            onClick={confirmAiBlock}
+          >
+            Convert to AI block
+          </button>
+        </div>
+      </ModalDialog>
     </div>
   );
 };

@@ -1,7 +1,16 @@
 import type React from 'react';
 import { useEffect, useId, useRef, useState } from 'react';
 import { atom, host, useValue } from '@hermes/plugin-sdk';
-import { clearStudioFocus, deletePromptRun, fetchPromptRuns, runBackgroundPrompt, sendStudioFocus, type PromptRun } from '../api/studio-api.ts';
+import {
+  clearStudioFocus,
+  deletePromptRun,
+  fetchPromptRuns,
+  runBackgroundPrompt,
+  sendStudioFocus,
+  suggestAiBlocks,
+  type BlockSuggestion,
+  type PromptRun,
+} from '../api/studio-api.ts';
 import { useDocumentState } from '../hooks/useDocumentState.ts';
 import { useZones } from '../hooks/useZones.ts';
 import { ApprovalsAuditDialog } from './ApprovalsAuditDialog.tsx';
@@ -16,7 +25,9 @@ import {
   ShieldIcon,
 } from './Icons.tsx';
 import { NoctowlRail } from './NoctowlRail.tsx';
-import { StudioEditor, type HeadingFocusRequest } from './StudioEditor.tsx';
+import { LinkedInDialog } from './LinkedInDialog.tsx';
+import { ModalDialog } from './ModalDialog.tsx';
+import { StudioEditor, type HeadingFocusRequest, type ZoneInsertRequest } from './StudioEditor.tsx';
 import { VersionsDialog } from './VersionsDialog.tsx';
 
 export const $exportDialogSignal = atom<number>(0);
@@ -45,9 +56,16 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
   const [auditOpen, setAuditOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [linkedinOpen, setLinkedinOpen] = useState(false);
   const [railOpen, setRailOpen] = useState(mode === 'page');
   const [selectionText, setSelectionText] = useState('');
   const [focusHeading, setFocusHeading] = useState<HeadingFocusRequest | null>(null);
+  const [zoneInsertRequest, setZoneInsertRequest] = useState<ZoneInsertRequest | null>(null);
+  const zoneInsertSeqRef = useRef(0);
+  const [suggestOpen, setSuggestOpen] = useState(false);
+  const [suggestLoading, setSuggestLoading] = useState(false);
+  const [suggestError, setSuggestError] = useState('');
+  const [suggestions, setSuggestions] = useState<BlockSuggestion[]>([]);
   const [focusedZoneId, setFocusedZoneId] = useState<string | null>(null);
   const [promptRuns, setPromptRuns] = useState<PromptRun[]>([]);
   const knownZoneIdsRef = useRef<Set<string>>(new Set());
@@ -185,6 +203,32 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
       });
   };
 
+  const handleSuggestBlocks = async () => {
+    setSuggestLoading(true);
+    setSuggestError('');
+    setSuggestOpen(true);
+    setSuggestions([]);
+    try {
+      const res = await suggestAiBlocks(state.docId);
+      setSuggestions(res.suggestions || []);
+    } catch (err) {
+      setSuggestError(err instanceof Error ? err.message : 'Could not analyze the draft for AI blocks.');
+    } finally {
+      setSuggestLoading(false);
+    }
+  };
+
+  const handleConvertSuggestion = (suggestion: BlockSuggestion) => {
+    zoneInsertSeqRef.current += 1;
+    setZoneInsertRequest({
+      seq: zoneInsertSeqRef.current,
+      quote: suggestion.quote,
+      instruction: suggestion.instruction,
+    });
+    setSuggestOpen(false);
+    state.setStatusMessage('Converted the proposed passage into an inline AI block. Generate it when ready.');
+  };
+
   const handlePolishDictated = (transcript: string) => {
     const prompt = [
       `Polish this freshly dictated passage from "${state.title}" while preserving my exact ideas:`,
@@ -294,6 +338,10 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             <span className="hws-btn-label">Audit</span>
           </button>
 
+          <button type="button" className="hws-btn" aria-label="LinkedIn preview" title="LinkedIn post preview and copy" onClick={() => setLinkedinOpen(true)}>
+            <span className="hws-btn-label">LinkedIn</span>
+          </button>
+
           <button type="button" className="hws-btn hws-btn-primary" aria-label="Export" title="Export" onClick={() => setExportOpen(true)}>
             <DownloadIcon />
             <span className="hws-btn-label">Export</span>
@@ -342,6 +390,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           stats={state.stats}
           saveState={state.saveState}
           focusHeadingRequest={focusHeading}
+          zoneInsertRequest={zoneInsertRequest}
           onTitleChange={state.handleTitleChange}
           onChange={state.handleEditorChange}
           onOutlineChange={state.setOutline}
@@ -388,10 +437,13 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             }}
             onEditZone={(zoneId, instruction, text) => zoneState.editText(zoneId, instruction, text)}
             onTemplateChange={(zoneId, sizeId, styleId) => zoneState.setTemplate(zoneId, sizeId, styleId)}
+            onConstraintChange={(zoneId, constraint) => zoneState.setConstraint(zoneId, constraint)}
             onSelectGeneration={(zoneId, generationId) => {
               setFocusedZoneId(zoneId);
               void zoneState.selectGeneration(zoneId, generationId);
             }}
+            onSuggestBlocks={() => void handleSuggestBlocks()}
+            suggesting={suggestLoading}
             onCopyPrompt={handleCopyPrompt}
             onInsertPrompt={handleInsertPromptResponse}
           />
@@ -420,6 +472,51 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
           host.notify({ kind: 'success', title: 'Writing Studio', message: msg });
         }}
       />
+      <LinkedInDialog
+        isOpen={linkedinOpen}
+        onClose={() => setLinkedinOpen(false)}
+        title={state.title}
+        content={state.content}
+      />
+      <ModalDialog isOpen={suggestOpen} onClose={() => setSuggestOpen(false)} titleId="hws-suggest-blocks-title">
+        <div className="hws-dialog-header">
+          <h3 id="hws-suggest-blocks-title">Suggest AI content blocks</h3>
+          <button type="button" className="hws-btn" onClick={() => setSuggestOpen(false)}>
+            Close
+          </button>
+        </div>
+        <div className="hws-dialog-body">
+          <p className="hws-template-help">
+            Lazy, generic, or unearned analysis found in the draft. Convert a passage to replace it with an inline
+            AI block and keep the rest of your sentences untouched.
+          </p>
+          {suggestLoading && <p className="hws-assistant-status">Scanning the draft for weak analysis…</p>}
+          {suggestError && (
+            <p className="hws-assistant-status is-error" role="alert">
+              {suggestError}
+            </p>
+          )}
+          {!suggestLoading && !suggestError && suggestions.length === 0 && (
+            <p className="hws-template-help">No lazy analysis passages stood out. Your draft reads earned as it is.</p>
+          )}
+          <div className="hws-suggest-list">
+            {suggestions.map((item, idx) => (
+              <div key={`${item.quote.slice(0, 40)}-${idx}`} className="hws-suggest-item">
+                <blockquote className="hws-suggest-quote">{item.quote}</blockquote>
+                {item.reason && <p className="hws-suggest-reason">{item.reason}</p>}
+                <p className="hws-suggest-instruction">→ {item.instruction}</p>
+                <button
+                  type="button"
+                  className="hws-btn hws-btn-primary hws-suggest-use"
+                  onClick={() => handleConvertSuggestion(item)}
+                >
+                  Convert to AI block
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </ModalDialog>
     </div>
   );
 };

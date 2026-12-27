@@ -50,6 +50,7 @@ export interface ZoneRecord {
   instruction: string;
   sizeId?: string | null;
   styleId?: string | null;
+  constraint?: string | null;
   currentGenerationId: string | null;
   currentText: string | null;
   currentIndex: number;
@@ -68,6 +69,7 @@ export interface ZoneGeneratePayload {
   previousText?: string;
   sizeId?: string;
   styleId?: string;
+  constraint?: string;
 }
 
 
@@ -101,6 +103,7 @@ export interface StudioAssistantMemory {
   updatedAt: string;
   auto: boolean;
   generatedCount: number;
+  voiceCount?: number;
 }
 
 export interface StudioAssistantConfig {
@@ -110,9 +113,26 @@ export interface StudioAssistantConfig {
   thinking: string;
   templateSkills: string[];
   coreSkill: string;
+  voiceSamples?: string;
+  factNotes?: string;
   memory: StudioAssistantMemory;
   updatedAt: string;
   thinkingLevels?: Array<{ id: string; label: string }>;
+  routeCapabilities?: { provider: boolean; model: boolean };
+}
+
+export interface StudioAssistantPreset {
+  id: string;
+  name: string;
+  description: string;
+  templateSkills: string[];
+  coreSkill: string;
+}
+
+export interface BlockSuggestion {
+  quote: string;
+  instruction: string;
+  reason: string;
 }
 
 export interface StudioSkillOption {
@@ -129,6 +149,8 @@ export interface StudioAssistantPatch {
   thinking?: string;
   templateSkills?: string[];
   coreSkill?: string;
+  voiceSamples?: string;
+  factNotes?: string;
 }
 
 export interface DocumentPayload {
@@ -387,6 +409,12 @@ export const setZoneTemplate = (docId: string, zoneId: string, sizeId: string, s
     body: { sizeId, styleId, ...(instruction ? { instruction } : {}) },
   });
 
+export const setZoneConstraint = (docId: string, zoneId: string, constraint: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/constraint`, {
+    method: 'POST',
+    body: { constraint },
+  });
+
 export const fetchZoneTemplates = () =>
   studioRest<{ sizes: Array<{ id: string; label: string; instruction: string; maxTokens?: number }>; styles: Array<{ id: string; label: string; instruction: string; maxTokens?: number }>; warnings?: string[] }>(
     '/zone-templates'
@@ -403,6 +431,15 @@ export const updateAssistant = (docId: string, patch: StudioAssistantPatch) =>
 
 export const fetchSkills = () =>
   studioRest<{ skills: StudioSkillOption[] }>('/skills');
+
+export const fetchAssistantPresets = () =>
+  studioRest<{ presets: StudioAssistantPreset[] }>('/assistant/presets');
+
+export const suggestAiBlocks = (docId: string) =>
+  studioRest<{ ok: boolean; suggestions: BlockSuggestion[] }>(
+    `${docPath(docId)}/suggest-blocks`,
+    { method: 'POST', body: {}, timeoutMs: 180_000 }
+  );
 
 export const updateAssistantMemory = (docId: string, content: string) =>
   studioRest<{ ok: boolean; assistant: StudioAssistantConfig }>(`${docPath(docId)}/assistant/memory`, {

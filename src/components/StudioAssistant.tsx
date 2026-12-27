@@ -19,6 +19,7 @@ interface StudioAssistantContentProps {
   onResetZone: (zoneId: string) => void;
   onEditZone: (zoneId: string, instruction: string, text: string) => void;
   onTemplateChange: (zoneId: string, sizeId: string, styleId: string) => void;
+  onConstraintChange: (zoneId: string, constraint: string) => void;
   onSelectGeneration: (zoneId: string, generationId: string) => void;
   onCopyPrompt: (text: string) => void;
   onInsertPrompt: (text: string) => void;
@@ -47,6 +48,7 @@ interface ZoneCardProps {
   onReset: () => void;
   onEditText: (text: string) => void;
   onTemplateChange: (sizeId: string, styleId: string) => void;
+  onConstraintChange: (constraint: string) => void;
   onSelectGeneration: (generationId: string) => void;
 }
 
@@ -61,10 +63,13 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
   onReset,
   onEditText,
   onTemplateChange,
+  onConstraintChange,
   onSelectGeneration,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [compareGenId, setCompareGenId] = useState<string>('');
   const [draft, setDraft] = useState(zone.text);
   const editingRef = useRef(false);
   const editTimerRef = useRef<number | null>(null);
@@ -104,6 +109,13 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
   const pending = zone.phase !== 'generated';
   const generations = zone.generations;
   const currentGenId = zone.record?.currentGenerationId ?? null;
+  const compareCandidates = generations.filter((g) => g.id !== currentGenId);
+  const compareGen =
+    generations.find((g) => g.id === compareGenId) ||
+    compareCandidates[compareCandidates.length - 1] ||
+    generations[0] ||
+    null;
+  const compareValue = compareGen && compareGen.id !== currentGenId ? compareGen.id : compareCandidates[0]?.id || '';
 
   return (
     <div
@@ -176,6 +188,18 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
           </select>
         </label>
       </div>
+
+      <label className="hws-zone-constraint">
+        <span className="hws-zone-template-label">Keep / include</span>
+        <input
+          type="text"
+          className="hws-zone-constraint-input"
+          aria-label={`Constraint for ${zone.instruction}`}
+          placeholder="Facts, phrases, or points the AI must keep…"
+          value={zone.constraint}
+          onChange={(e) => onConstraintChange(e.target.value)}
+        />
+      </label>
 
       {pending ? (
         <div className="hws-zone-placeholder">
@@ -261,6 +285,20 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
         <button
           type="button"
           className="hws-btn hws-fp-btn"
+          aria-expanded={compareOpen}
+          aria-label="Compare generations side by side"
+          title="Compare generations side by side"
+          aria-disabled={generations.length < 2}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (generations.length > 1) setCompareOpen((v) => !v);
+          }}
+        >
+          <span>Compare</span>
+        </button>
+        <button
+          type="button"
+          className="hws-btn hws-fp-btn"
           aria-expanded={historyOpen}
           aria-label="Toggle generation history"
           title="Generation history"
@@ -274,6 +312,44 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
           <span>{generations.length}</span>
         </button>
       </div>
+
+      {compareOpen && compareCandidates.length > 0 && compareGen && (
+        <div className="hws-zone-compare" aria-label={`Compare generations for ${zone.instruction}`}>
+          <div className="hws-zone-compare-col">
+            <span className="hws-zone-compare-label">Current (v{zone.record?.currentIndex !== undefined && zone.record.currentIndex >= 0 ? zone.record.currentIndex + 1 : '?'})</span>
+            <p>{zone.text}</p>
+          </div>
+          <div className="hws-zone-compare-col">
+            <div className="hws-zone-compare-head">
+              <span className="hws-zone-compare-label">Compare</span>
+              <select
+                className="hws-zone-template-select"
+                aria-label="Compare with generation"
+                value={compareValue}
+                onChange={(e) => setCompareGenId(e.target.value)}
+              >
+                {[...compareCandidates].reverse().map((gen) => (
+                  <option key={gen.id} value={gen.id}>
+                    v{gen.seq} · {gen.source} · {formatClock(gen.createdAt)}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <p>{compareGen.text}</p>
+            <button
+              type="button"
+              className="hws-btn hws-fp-mini"
+              aria-disabled={zone.busy}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (!zone.busy) onSelectGeneration(compareGen.id);
+              }}
+            >
+              Use this version
+            </button>
+          </div>
+        </div>
+      )}
 
       {historyOpen && generations.length > 0 && (
         <ol className="hws-zone-history" aria-label={`Generation history for ${zone.instruction}`}>
@@ -443,6 +519,7 @@ export const StudioAssistantContent: React.FC<StudioAssistantContentProps> = ({
   onResetZone,
   onEditZone,
   onTemplateChange,
+  onConstraintChange,
   onSelectGeneration,
   onCopyPrompt,
   onInsertPrompt,
@@ -523,6 +600,7 @@ export const StudioAssistantContent: React.FC<StudioAssistantContentProps> = ({
                 onReset={() => onResetZone(zone.zoneId)}
                 onEditText={(text) => onEditZone(zone.zoneId, zone.instruction, text)}
                 onTemplateChange={(sizeId, styleId) => onTemplateChange(zone.zoneId, sizeId, styleId)}
+                onConstraintChange={(constraint) => onConstraintChange(zone.zoneId, constraint)}
                 onSelectGeneration={(genId) => onSelectGeneration(zone.zoneId, genId)}
               />
             ))}

@@ -6,6 +6,7 @@ import {
   redoZone,
   resetZone,
   selectZoneGeneration,
+  setZoneConstraint,
   setZoneTemplate,
   undoZone,
   updateZoneText,
@@ -30,6 +31,7 @@ export interface ZoneItem extends InlineZone {
   record: ZoneRecord | null;
   sizeId: string;
   styleId: string;
+  constraint: string;
   canUndo: boolean;
   canRedo: boolean;
   generations: ZoneGeneration[];
@@ -48,6 +50,7 @@ export interface UseZonesResult {
   reset: (zoneId: string) => Promise<void>;
   editText: (zoneId: string, instruction: string, text: string) => void;
   setTemplate: (zoneId: string, sizeId: string, styleId: string) => void;
+  setConstraint: (zoneId: string, constraint: string) => void;
   selectGeneration: (zoneId: string, generationId: string) => Promise<void>;
   refreshZones: () => Promise<void>;
 }
@@ -65,6 +68,8 @@ export function useZones(
   const [patches, setPatches] = useState<Record<string, ZonePatch>>({});
   const [templates, setTemplates] = useState<ZoneTemplates>(DEFAULT_ZONE_TEMPLATES);
   const [templateDraft, setTemplateDraft] = useState<Record<string, { sizeId: string; styleId: string }>>({});
+  const [constraintDraft, setConstraintDraft] = useState<Record<string, string>>({});
+  const constraintTimersRef = useRef<Record<string, number>>({});
 
   const patchSeqRef = useRef(0);
   const editTimersRef = useRef<Record<string, number>>({});
@@ -93,6 +98,7 @@ export function useZones(
     setPatches({});
     setBusy({});
     setTemplateDraft({});
+    setConstraintDraft({});
     void refreshZones();
   }, [docId, refreshZones]);
 
@@ -126,6 +132,8 @@ export function useZones(
     return () => {
       Object.values(editTimersRef.current).forEach((t) => window.clearTimeout(t));
       editTimersRef.current = {};
+      Object.values(constraintTimersRef.current).forEach((t) => window.clearTimeout(t));
+      constraintTimersRef.current = {};
     };
   }, []);
 
@@ -136,11 +144,13 @@ export function useZones(
       inlineZones.map((zone) => {
         const record = serverZones[zone.zoneId] ?? null;
         const draft = templateDraft[zone.zoneId];
+        const constraintDraftValue = constraintDraft[zone.zoneId];
         return {
           ...zone,
           record,
           sizeId: draft?.sizeId ?? record?.sizeId ?? '',
           styleId: draft?.styleId ?? record?.styleId ?? '',
+          constraint: constraintDraftValue ?? record?.constraint ?? '',
           canUndo: record?.canUndo ?? false,
           canRedo: record?.canRedo ?? false,
           generations: record?.generations ?? [],
@@ -148,7 +158,7 @@ export function useZones(
           error: errors[zone.zoneId] || '',
         };
       }),
-    [inlineZones, serverZones, templateDraft, busy, errors]
+    [inlineZones, serverZones, templateDraft, constraintDraft, busy, errors]
   );
 
   const zonesRef = useRef(zones);
@@ -191,6 +201,7 @@ export function useZones(
           previousText,
           sizeId: zone.sizeId,
           styleId: zone.styleId,
+          constraint: zone.constraint,
         });
         if (docIdRef.current !== targetDoc) return;
         setServerZones((prev) => ({ ...prev, [zone.zoneId]: res.zone }));
@@ -301,6 +312,30 @@ export function useZones(
     []
   );
 
+  const setConstraint = useCallback(
+    (zoneId: string, constraint: string) => {
+      setConstraintDraft((prev) => ({ ...prev, [zoneId]: constraint }));
+      const existing = constraintTimersRef.current[zoneId];
+      if (existing) window.clearTimeout(existing);
+      const targetDoc = docIdRef.current;
+      constraintTimersRef.current[zoneId] = window.setTimeout(() => {
+        void setZoneConstraint(targetDoc, zoneId, constraint)
+          .then((res) => {
+            if (docIdRef.current !== targetDoc) return;
+            setServerZones((prev) => ({ ...prev, [zoneId]: res.zone }));
+          })
+          .catch((err) => {
+            if (docIdRef.current !== targetDoc) return;
+            setErrors((prev) => ({
+              ...prev,
+              [zoneId]: err instanceof Error ? err.message : 'Could not save zone constraint',
+            }));
+          });
+      }, 650);
+    },
+    []
+  );
+
   const editText = useCallback(
     (zoneId: string, instruction: string, text: string) => {
       applyPatch(zoneId, text, 'generated', instruction, 'manual');
@@ -365,6 +400,7 @@ export function useZones(
     reset,
     editText,
     setTemplate,
+    setConstraint,
     selectGeneration,
     refreshZones,
   };

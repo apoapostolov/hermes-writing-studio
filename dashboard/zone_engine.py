@@ -378,6 +378,7 @@ def build_zone_messages(
     previous_text: Optional[str] = None,
     size_instruction: Optional[str] = None,
     style_instruction: Optional[str] = None,
+    constraint: Optional[str] = None,
     assistant_context: Optional[str] = None,
 ) -> list[dict[str, str]]:
     """Prompt for one inline zone: uses the whole document plus its containing paragraph.
@@ -388,6 +389,7 @@ def build_zone_messages(
     clean_instruction = (instruction or "").strip()[:MAX_INSTRUCTION_CHARS]
     clean_size = (size_instruction or "").strip()
     clean_style = (style_instruction or "").strip()
+    clean_constraint = (constraint or "").strip()
     system = (
         "You are the inline AI zone engine inside Hermes Writing Studio. "
         "Replace one {instruction} placeholder in a draft with finished prose that reads "
@@ -397,12 +399,16 @@ def build_zone_messages(
         "no markdown code fences, and no commentary. "
         "By default keep it concise and self-contained because it sits inline in the paragraph; "
         "if a SIZE CONSTRAINT or STYLE CONSTRAINT is given below, obey it strictly even when "
-        "it asks for multiple paragraphs or a long passage (separate paragraphs with blank lines)."
+        "it asks for multiple paragraphs or a long passage (separate paragraphs with blank lines). "
+        "Never invent numbers, dates, benchmarks, names, quotes, or causal claims: rely on the draft, "
+        "voice samples, generated-post memory, and ground-truth notes; if evidence is missing, write "
+        "qualitative analysis or name the gap instead of fabricating a precise fact."
     )
     if (assistant_context or "").strip():
         system += (
-            " The draft has a Studio Assistant template: follow its core soul skill and additional "
-            "template skills, and use its document memory file for continuity with generated posts."
+            " The draft has a Studio Assistant context: match the VOICE PROFILE from the writer's "
+            "own words as the authoritative style target, use template skills as guidance, use "
+            "generated-post memory only for continuity/facts, and respect ground-truth notes."
         )
     parts: list[str] = [
         f"DOCUMENT TITLE:\n{title.strip() or 'Untitled Draft'}",
@@ -419,6 +425,10 @@ def build_zone_messages(
         parts.append(f"SIZE CONSTRAINT (apply to this replacement):\n{clean_size}")
     if clean_style:
         parts.append(f"STYLE CONSTRAINT (apply to this replacement):\n{clean_style}")
+    if clean_constraint:
+        parts.append(
+            "ZONE CONSTRAINT (must keep/include; never drop or contradict this):\n" + _clip(clean_constraint, 700)
+        )
     if previous_text and previous_text.strip():
         parts.append(
             "CURRENT ZONE TEXT (this is a regeneration/reroll; produce a noticeably "
@@ -496,10 +506,18 @@ def build_prompt_messages(
         "comment on how they fit without treating the instruction label itself as draft prose. "
         "The AI CONTENT BLOCKS payload (when present) lists each block with its status."
     )
+    if (kind or "").strip().lower() == "verify":
+        system += (
+            " This is a factual verification request: quote each factual claim (numbers, dates, "
+            "benchmarks, names, quotes, causal statements) and classify it as Supported by the "
+            "draft/ground-truth notes, Needs source, or Unsupported/Overstated. Never invent a "
+            "source or URL; if a claim has no support, say what evidence would be needed."
+        )
     if (assistant_context or "").strip():
         system += (
-            " Follow the document's Studio Assistant template (its core soul skill and assigned "
-            "skills) and use its special memory file for continuity with generated posts."
+            " Follow the document's Studio Assistant context: the VOICE PROFILE from the writer's "
+            "own words is the authoritative style target; template skills add guidance; generated-post "
+            "memory and ground-truth notes are factual continuity, not style targets."
         )
     parts = [
         f"DOCUMENT TITLE:\n{title.strip() or 'Untitled Draft'}",

@@ -42,6 +42,22 @@ def register(ctx: Any) -> None:
             emoji=emoji,
         )
 
+    if hasattr(ctx, "register_auxiliary_task"):
+        # Per-level plugin-owned tasks carry reasoning_effort even though PluginLlm.complete
+        # itself has no reasoning parameter; the selector maps to a registered task key.
+        from .dashboard.assistant_config import THINKING_VALUES
+
+        for level in THINKING_VALUES:
+            try:
+                ctx.register_auxiliary_task(
+                    f"writing_studio_{level}",
+                    display_name=f"Writing Studio ({level})",
+                    description=f"Writing Studio generation with {level} reasoning effort",
+                    defaults={"reasoning_effort": level},
+                )
+            except Exception:
+                pass
+
     if hasattr(ctx, "register_hook"):
         ctx.register_hook("pre_llm_call", on_pre_llm_call)
 

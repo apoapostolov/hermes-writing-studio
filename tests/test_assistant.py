@@ -64,6 +64,7 @@ class TestStudioAssistant(unittest.TestCase):
             self.llm_calls.append((messages, kwargs))
             return self.llm_reply
 
+        self._orig_llm_complete = self.api_mod._llm_complete
         self.api_mod._llm_complete = fake_llm
 
         app = FastAPI()
@@ -235,6 +236,177 @@ class TestStudioAssistant(unittest.TestCase):
         self.assertIn("Generated paragraph with a clear position.", mem2["content"])
         self.assertGreaterEqual(mem2["generatedCount"], 1)
         self.assertTrue(Path(mem2["path"]).read_text(encoding="utf-8").startswith("# Studio Memory"))
+
+    def test_presets_and_voice_fact_memory_and_constraint(self) -> None:
+        doc_id = "doc_voice"
+        self._create_doc(doc_id, "LinkedIn Draft")
+        self.client.put(
+            f"/api/plugins/writing-studio/documents/{doc_id}",
+            json={
+                "title": "LinkedIn Draft",
+                "content": {
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [{"type": "text", "text": "I build boring software that ships."}],
+                        },
+                        {
+                            "type": "paragraph",
+                            "content": [
+                                {
+                                    "type": "text",
+                                    "text": "{explain the market}",
+                                    "marks": [
+                                        {"type": "aiZone", "attrs": {"zoneId": "zone_market", "instruction": "explain the market", "phase": "pending"}}
+                                    ],
+                                }
+                            ],
+                        },
+                    ],
+                },
+            },
+        )
+        presets = self.client.get("/api/plugins/writing-studio/assistant/presets").json()["presets"]
+        self.assertEqual(presets[0]["id"], "linkedin-post")
+        self.assertEqual(presets[0]["coreSkill"], "linkedin")
+
+        r = self.client.put(
+            f"/api/plugins/writing-studio/documents/{doc_id}/assistant",
+            json={
+                "voiceSamples": "I ship boring software. No hype, no fluff.\n\nMost AI demos are theater.",
+                "factNotes": "ARR is $400k; 12 customers; source: internal ledger 2026-12-01.",
+            },
+        )
+        self.assertEqual(r.status_code, 200)
+        assistant = r.json()["assistant"]
+        self.assertIn("Voice profile (from your writing)", assistant["memory"]["content"])
+        self.assertIn("No hype, no fluff", assistant["memory"]["content"])
+        self.assertIn("I build boring software that ships.", assistant["memory"]["content"])
+        self.assertIn("$400k", assistant["memory"]["content"])
+        self.assertGreaterEqual(assistant["memory"]["voiceCount"], 2)
+        self.assertEqual(assistant["voiceSamples"], "I ship boring software. No hype, no fluff.\n\nMost AI demos are theater.")
+
+        constraint = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_market/constraint",
+            json={"constraint": "keep the $400k ARR and 12 customers"},
+        )
+        self.assertEqual(constraint.status_code, 200)
+        self.assertEqual(constraint.json()["zone"]["constraint"], "keep the $400k ARR and 12 customers")
+
+        gen = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_market/generate",
+            json={
+                "instruction": "explain the market",
+                "paragraphText": "I build boring software that ships. {explain the market}",
+                "docText": "I build boring software that ships. {explain the market}",
+                "title": "LinkedIn Draft",
+            },
+        )
+        self.assertEqual(gen.status_code, 200)
+        messages, _kwargs = self.llm_calls[-1]
+        serialized = json.dumps(messages)
+        self.assertIn("ZONE CONSTRAINT", serialized)
+        self.assertIn("keep the $400k ARR", serialized)
+        self.assertIn("Never invent numbers", serialized)
+        self.assertIn("VOICE PROFILE", serialized)
+        self.assertIn("No hype, no fluff", serialized)
+        self.assertIn("Ground-truth notes", serialized)
+
+    def test_suggest_blocks_returns_validated_quotes(self) -> None:
+        doc_id = "doc_suggest"
+        self._create_doc(doc_id, "Draft")
+        self.client.put(
+            f"/api/plugins/writing-studio/documents/{doc_id}",
+            json={
+                "title": "Draft",
+                "content": {
+                    "type": "doc",
+                    "content": [
+                        {
+                            "type": "paragraph",
+                            "content": [
+                                {"type": "text", "text": "The market is huge and everything will grow fast."}
+                            ],
+                        }
+                    ],
+                },
+            },
+        )
+        self.llm_reply = json.dumps(
+            {
+                "suggestions": [
+                    {
+                        "quote": "The market is huge and everything will grow fast.",
+                        "instruction": "explain why the market is growing using one concrete mechanism",
+                        "reason": "vague unsupported analysis",
+                    },
+                    {
+                        "quote": "This sentence does not exist in the draft.",
+                        "instruction": "nope",
+                        "reason": "bad quote",
+                    },
+                ]
+            }
+        )
+        r = self.client.post(f"/api/plugins/writing-studio/documents/{doc_id}/suggest-blocks")
+        self.assertEqual(r.status_code, 200)
+        suggestions = r.json()["suggestions"]
+        self.assertEqual(len(suggestions), 1)
+        self.assertEqual(suggestions[0]["quote"], "The market is huge and everything will grow fast.")
+        self.assertIn("concrete mechanism", suggestions[0]["instruction"])
+
+    def test_llm_route_maps_thinking_task_and_falls_back(self) -> None:
+        from types import SimpleNamespace
+
+        self.api_mod._llm_complete = self._orig_llm_complete
+        calls: list[dict] = []
+
+        class TrustError(Exception):
+            pass
+
+        class FakeLlm:
+            def __init__(self, fail_overrides: bool):
+                self.fail_overrides = fail_overrides
+
+            def complete(self, messages, **kwargs):
+                calls.append(kwargs)
+                if self.fail_overrides and any(k in kwargs for k in ("task", "provider", "model")):
+                    raise type("PluginLlmTrustError", (Exception,), {})(f"cannot override {kwargs}")
+                return SimpleNamespace(text="ok")
+
+        class FakeCtx:
+            def __init__(self, fail_overrides: bool):
+                self.llm = FakeLlm(fail_overrides)
+
+        orig_ctx = self.api_mod._storage_mod.plugin_context
+        try:
+            self.api_mod._storage_mod.plugin_context = lambda: FakeCtx(False)
+            out = self.api_mod._llm_complete(
+                [{"role": "user", "content": "hi"}],
+                provider="openai-codex",
+                model="gpt-6.2-sol",
+                thinking="high",
+            )
+            self.assertEqual(out, "ok")
+            self.assertEqual(calls[-1]["task"], "writing_studio_high")
+            self.assertEqual(calls[-1]["provider"], "openai-codex")
+            self.assertEqual(calls[-1]["model"], "gpt-6.2-sol")
+
+            calls.clear()
+            self.api_mod._storage_mod.plugin_context = lambda: FakeCtx(True)
+            out2 = self.api_mod._llm_complete(
+                [{"role": "user", "content": "hi"}],
+                provider="openai-codex",
+                model="gpt-6.2-sol",
+                thinking="high",
+            )
+            self.assertEqual(out2, "ok")
+            self.assertEqual(calls[0]["task"], "writing_studio_high")
+            self.assertNotIn("task", calls[-1])
+            self.assertNotIn("provider", calls[-1])
+        finally:
+            self.api_mod._storage_mod.plugin_context = orig_ctx
 
     def test_delete_document_removes_memory_file(self) -> None:
         self._create_doc("doc_delete")

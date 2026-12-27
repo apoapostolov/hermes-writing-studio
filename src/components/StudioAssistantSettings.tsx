@@ -2,8 +2,10 @@ import type React from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { host } from '@hermes/plugin-sdk';
 import {
+  fetchAssistantPresets,
   fetchSkills,
   type StudioAssistantConfig,
+  type StudioAssistantPreset,
   type StudioSkillOption,
 } from '../api/studio-api.ts';
 import { useStudioAssistant } from '../hooks/useStudioAssistant.ts';
@@ -85,6 +87,11 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
   const [skillQuery, setSkillQuery] = useState('');
   const [draftSkills, setDraftSkills] = useState<string[]>([]);
   const [draftCore, setDraftCore] = useState('');
+  const [presets, setPresets] = useState<StudioAssistantPreset[]>([]);
+  const [presetsLoaded, setPresetsLoaded] = useState(false);
+  const [draftVoice, setDraftVoice] = useState('');
+  const [draftFacts, setDraftFacts] = useState('');
+  const [memoryEdited, setMemoryEdited] = useState(false);
   const [memoryDraft, setMemoryDraft] = useState('');
   const [localNotice, setLocalNotice] = useState('');
 
@@ -160,6 +167,17 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
     void persist({ provider: nextProvider, model: nextModel });
   };
 
+  const loadPresets = useCallback(async () => {
+    if (presetsLoaded) return;
+    try {
+      const res = await fetchAssistantPresets();
+      setPresets(res.presets || []);
+      setPresetsLoaded(true);
+    } catch {
+      // Presets are optional; the template picker still works without them.
+    }
+  }, [presetsLoaded]);
+
   const openTemplate = () => {
     const cfg = config;
     setDraftSkills(cfg?.templateSkills ? [...cfg.templateSkills] : []);
@@ -167,6 +185,7 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
     setSkillQuery('');
     setTemplateOpen(true);
     if (!skills.length) void loadSkills();
+    void loadPresets();
   };
 
   const toggleDraftSkill = (name: string) => {
@@ -194,31 +213,62 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
 
   const openMemory = () => {
     setMemoryDraft(config?.memory.content || '');
+    setMemoryEdited(false);
+    setDraftVoice(config?.voiceSamples || '');
+    setDraftFacts(config?.factNotes || '');
     setLocalNotice('');
     setMemoryOpen(true);
   };
 
   const saveMemory = async () => {
-    const saved = await assistant.updateMemory(memoryDraft);
-    if (saved) {
-      setLocalNotice('Memory file saved.');
-      setMemoryOpen(false);
+    const currentVoice = config?.voiceSamples || '';
+    const currentFacts = config?.factNotes || '';
+    let saved = config;
+    let profileChanged = false;
+    if (draftVoice !== currentVoice || draftFacts !== currentFacts) {
+      saved = await assistant.update({ voiceSamples: draftVoice, factNotes: draftFacts });
+      if (!saved) return;
+      profileChanged = true;
+    } else if (!saved) {
+      saved = await assistant.update({});
+      if (!saved) return;
     }
+    if (memoryEdited && memoryDraft !== saved.memory.content) {
+      saved = await assistant.updateMemory(memoryDraft);
+      if (!saved) return;
+    } else if (profileChanged) {
+      setMemoryDraft(saved.memory.content);
+    }
+    setLocalNotice('Voice profile, facts, and memory saved.');
+    setMemoryOpen(false);
   };
 
   const refreshMemoryInModal = async () => {
+    // Persist voice/facts first so the rebuild includes them.
+    let base = config;
+    if (draftVoice !== (config?.voiceSamples || '') || draftFacts !== (config?.factNotes || '')) {
+      base = await assistant.update({ voiceSamples: draftVoice, factNotes: draftFacts });
+      if (!base) return;
+    }
     const saved = await assistant.refreshMemory();
     if (saved) {
       setMemoryDraft(saved.memory.content);
-      setLocalNotice(`Refreshed from ${saved.memory.generatedCount} generated post${saved.memory.generatedCount === 1 ? '' : 's'}.`);
+      setMemoryEdited(false);
+      setDraftVoice(saved.voiceSamples || '');
+      setDraftFacts(saved.factNotes || '');
+      setLocalNotice(
+        `Refreshed from ${saved.memory.voiceCount ?? 0} voice sample(s) and ${saved.memory.generatedCount} generated post${saved.memory.generatedCount === 1 ? '' : 's'}.`
+      );
     }
   };
 
   const refreshMemoryInSidebar = async () => {
     const saved = await assistant.refreshMemory();
     if (saved) {
-      setLocalNotice(`Memory refreshed from ${saved.memory.generatedCount} generated post${saved.memory.generatedCount === 1 ? '' : 's'}.`);
-      window.setTimeout(() => setLocalNotice(''), 2600);
+      setLocalNotice(
+        `Memory refreshed from ${saved.memory.voiceCount ?? 0} voice sample(s) and ${saved.memory.generatedCount} generated post${saved.memory.generatedCount === 1 ? '' : 's'}.`
+      );
+      window.setTimeout(() => setLocalNotice(''), 3200);
     }
   };
 
@@ -294,6 +344,14 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
           </select>
         </label>
       </div>
+      {config?.routeCapabilities && (!config.routeCapabilities.provider || !config.routeCapabilities.model) && (
+        <p className="hws-assistant-hint" data-testid="route-capability-hint">
+          Provider/model routing needs host override consent; until granted, generations fall back to the active
+          route. Grant <strong>llm.provider_override</strong> and <strong>llm.model_override</strong> in Hermes
+          Settings → Plugins → Writing Studio capabilities. Thinking maps to a plugin task and applies without that
+          grant.
+        </p>
+      )}
 
       <div className="hws-assistant-block">
         <div className="hws-assistant-block-head">
@@ -345,6 +403,9 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
           <div className="hws-memory-meta">
             <span className="hws-memory-file">{config?.memory.relativePath || `memories/${docId}.md`}</span>
             <span className="hws-memory-pill">
+              {config?.memory.voiceCount ?? 0} voice sample{(config?.memory.voiceCount ?? 0) === 1 ? '' : 's'}
+            </span>
+            <span className="hws-memory-pill">
               {config?.memory.generatedCount ?? 0} generated post{(config?.memory.generatedCount ?? 0) === 1 ? '' : 's'}
             </span>
           </div>
@@ -373,6 +434,25 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
             Assign one or more skills to this document. Pick one as the core soul. No skill is
             selected by default; the bundled LinkedIn skill is available below.
           </p>
+          {presets.length > 0 && (
+            <div className="hws-template-presets" aria-label="Template presets">
+              <span className="hws-assistant-label">Presets</span>
+              {presets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="hws-btn hws-template-preset"
+                  title={preset.description}
+                  onClick={() => {
+                    setDraftSkills([...preset.templateSkills]);
+                    setDraftCore(preset.coreSkill);
+                  }}
+                >
+                  Use {preset.name}
+                </button>
+              ))}
+            </div>
+          )}
           <input
             type="search"
             className="hws-template-search"
@@ -450,17 +530,48 @@ export const StudioAssistantSettings: React.FC<StudioAssistantSettingsProps> = (
         </div>
         <div className="hws-dialog-body hws-memory-dialog-body">
           <p className="hws-template-help">
-            {config?.memory.relativePath || `memories/${docId}.md`} is a special Writing Studio memory file based on
-            generated posts from this document. It stays separate from Hermes agent memories.
+            {config?.memory.relativePath || `memories/${docId}.md`} is your special Writing Studio memory. Its voice
+            profile is derived from your own writing; generated posts are continuity only, and ground-truth notes
+            keep analysis honest.
           </p>
-          <textarea
-            className="hws-memory-textarea"
-            aria-label="Studio memory file content"
-            value={memoryDraft}
-            onChange={(e) => setMemoryDraft(e.target.value)}
-            rows={14}
-            spellCheck={false}
-          />
+          <label className="hws-memory-field">
+            <span className="hws-assistant-label">Voice samples — your past posts or best sentences</span>
+            <textarea
+              className="hws-memory-textarea hws-memory-samples"
+              aria-label="Voice samples from your own writing"
+              placeholder="Paste 2–5 past LinkedIn posts, paragraphs, or sentences in your voice. Leave a blank line between samples."
+              value={draftVoice}
+              onChange={(e) => setDraftVoice(e.target.value)}
+              rows={5}
+              spellCheck={false}
+            />
+          </label>
+          <label className="hws-memory-field">
+            <span className="hws-assistant-label">Fact notes — verified facts, figures, and sources</span>
+            <textarea
+              className="hws-memory-textarea hws-memory-samples"
+              aria-label="Ground-truth fact notes and sources"
+              placeholder="Paste verified facts, numbers, dates, links, or claims you are willing to stand behind. Analysis blocks will treat this as ground truth."
+              value={draftFacts}
+              onChange={(e) => setDraftFacts(e.target.value)}
+              rows={4}
+              spellCheck={false}
+            />
+          </label>
+          <label className="hws-memory-field">
+            <span className="hws-assistant-label">Memory file content</span>
+            <textarea
+              className="hws-memory-textarea"
+              aria-label="Studio memory file content"
+              value={memoryDraft}
+              onChange={(e) => {
+                setMemoryDraft(e.target.value);
+                setMemoryEdited(true);
+              }}
+              rows={10}
+              spellCheck={false}
+            />
+          </label>
         </div>
         <div className="hws-dialog-footer">
           <button

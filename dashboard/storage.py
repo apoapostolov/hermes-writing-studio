@@ -255,6 +255,8 @@ class StudioStorage:
                     thinking TEXT NOT NULL DEFAULT '',
                     template_skills TEXT NOT NULL DEFAULT '[]',
                     core_skill TEXT NOT NULL DEFAULT '',
+                    voice_samples TEXT NOT NULL DEFAULT '',
+                    fact_notes TEXT NOT NULL DEFAULT '',
                     memory_text TEXT NOT NULL DEFAULT '',
                     memory_updated_at TEXT NOT NULL DEFAULT '',
                     memory_auto INTEGER NOT NULL DEFAULT 1,
@@ -270,6 +272,7 @@ class StudioStorage:
                     redo_stack TEXT NOT NULL DEFAULT '[]',
                     size_id TEXT NOT NULL DEFAULT '',
                     style_id TEXT NOT NULL DEFAULT '',
+                    constraint_text TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -318,8 +321,18 @@ class StudioStorage:
             for column, ddl in (
                 ("size_id", "ALTER TABLE zone_state ADD COLUMN size_id TEXT NOT NULL DEFAULT ''"),
                 ("style_id", "ALTER TABLE zone_state ADD COLUMN style_id TEXT NOT NULL DEFAULT ''"),
+                ("constraint_text", "ALTER TABLE zone_state ADD COLUMN constraint_text TEXT NOT NULL DEFAULT ''"),
             ):
                 if column not in columns:
+                    self.conn.execute(ddl)
+            assistant_columns = {
+                str(row["name"]) for row in self.conn.execute("PRAGMA table_info(document_assistant)").fetchall()
+            }
+            for column, ddl in (
+                ("voice_samples", "ALTER TABLE document_assistant ADD COLUMN voice_samples TEXT NOT NULL DEFAULT ''"),
+                ("fact_notes", "ALTER TABLE document_assistant ADD COLUMN fact_notes TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in assistant_columns:
                     self.conn.execute(ddl)
             # One-time migration: earlier builds preselected the bundled linkedin skill
             # as the document template. Clear that untouched default so no skill is
@@ -748,6 +761,8 @@ class StudioStorage:
         thinking: str = "",
         template_skills: Optional[list[str]] = None,
         core_skill: str = "",
+        voice_samples: str = "",
+        fact_notes: str = "",
         memory_text: str = "",
         memory_updated_at: str = "",
         memory_auto: bool = True,
@@ -759,15 +774,17 @@ class StudioStorage:
                 """
                 INSERT INTO document_assistant (
                     doc_id, provider, model, thinking, template_skills, core_skill,
-                    memory_text, memory_updated_at, memory_auto, updated_at
+                    voice_samples, fact_notes, memory_text, memory_updated_at, memory_auto, updated_at
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(doc_id) DO UPDATE SET
                     provider = excluded.provider,
                     model = excluded.model,
                     thinking = excluded.thinking,
                     template_skills = excluded.template_skills,
                     core_skill = excluded.core_skill,
+                    voice_samples = excluded.voice_samples,
+                    fact_notes = excluded.fact_notes,
                     memory_text = excluded.memory_text,
                     memory_updated_at = excluded.memory_updated_at,
                     memory_auto = excluded.memory_auto,
@@ -780,6 +797,8 @@ class StudioStorage:
                     thinking,
                     skills_json,
                     core_skill,
+                    voice_samples,
+                    fact_notes,
                     memory_text,
                     memory_updated_at,
                     1 if memory_auto else 0,
@@ -830,6 +849,7 @@ class StudioStorage:
             "instruction": row["instruction"],
             "sizeId": row.get("size_id") or "",
             "styleId": row.get("style_id") or "",
+            "constraint": row.get("constraint_text") or "",
             "currentGenerationId": current_id,
             "currentText": current["text"] if current else None,
             "currentIndex": current_index,
@@ -862,6 +882,31 @@ class StudioStorage:
                 self.conn.commit()
             row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
         return self._zone_public(dict(row))
+
+    def set_zone_constraint(self, zone_id: str, constraint: str) -> Optional[dict[str, Any]]:
+        clean = (constraint or "").strip()[:600]
+        with self._lock:
+            row = self.conn.execute("SELECT zone_id FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                return None
+            self.conn.execute(
+                "UPDATE zone_state SET constraint_text = ?, updated_at = ? WHERE zone_id = ?",
+                (clean, _utc_now(), zone_id),
+            )
+            self.conn.commit()
+        return self.get_zone(zone_id)
+
+    def set_zone_template(self, zone_id: str, size_id: str, style_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute("SELECT zone_id FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                return None
+            self.conn.execute(
+                "UPDATE zone_state SET size_id = ?, style_id = ?, updated_at = ? WHERE zone_id = ?",
+                ((size_id or "").strip(), (style_id or "").strip(), _utc_now(), zone_id),
+            )
+            self.conn.commit()
+        return self.get_zone(zone_id)
 
     def get_zone(self, zone_id: str) -> Optional[dict[str, Any]]:
         with self._lock:

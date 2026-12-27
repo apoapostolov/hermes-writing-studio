@@ -29,3 +29,6 @@ provides_tools:
   - writing_studio_create_document
 provides_hooks:
   - pre_llm_call
+capabilities:
+  - llm.provider_override
+  - llm.model_override

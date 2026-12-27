@@ -29,7 +29,10 @@ interface NoctowlRailProps {
   onResetZone: (zoneId: string) => void;
   onEditZone: (zoneId: string, instruction: string, text: string) => void;
   onTemplateChange: (zoneId: string, sizeId: string, styleId: string) => void;
+  onConstraintChange: (zoneId: string, constraint: string) => void;
   onSelectGeneration: (zoneId: string, generationId: string) => void;
+  onSuggestBlocks: () => void;
+  suggesting: boolean;
   onCopyPrompt: (text: string) => void;
   onInsertPrompt: (text: string) => void;
 }
@@ -55,7 +58,10 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
   onResetZone,
   onEditZone,
   onTemplateChange,
+  onConstraintChange,
   onSelectGeneration,
+  onSuggestBlocks,
+  suggesting,
   onCopyPrompt,
   onInsertPrompt,
 }) => {
@@ -135,6 +141,30 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
           >
             Draft next paragraph
           </button>
+          <button
+            type="button"
+            className="hws-btn"
+            style={{ justifyContent: 'flex-start' }}
+            disabled={suggesting}
+            onClick={onSuggestBlocks}
+            title="Find lazy analysis and propose AI content blocks"
+          >
+            {suggesting ? 'Finding…' : 'Suggest AI blocks'}
+          </button>
+          <button
+            type="button"
+            className="hws-btn"
+            style={{ justifyContent: 'flex-start' }}
+            onClick={() =>
+              onRunPrompt(
+                'Verify the factual claims in this draft. Quote each claim, label it Supported, Needs source, or Unsupported/Overstated, and say what evidence is missing. Never invent sources or URLs.',
+                'verify'
+              )
+            }
+            title="Flag unsupported numbers, claims, and sources"
+          >
+            Verify claims
+          </button>
         </div>
 
         <StudioAssistantContent
@@ -151,6 +181,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
           onResetZone={onResetZone}
           onEditZone={onEditZone}
           onTemplateChange={onTemplateChange}
+          onConstraintChange={onConstraintChange}
           onSelectGeneration={onSelectGeneration}
           onCopyPrompt={onCopyPrompt}
           onInsertPrompt={onInsertPrompt}

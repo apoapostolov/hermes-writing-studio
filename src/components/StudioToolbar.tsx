@@ -19,6 +19,8 @@ interface StudioToolbarProps {
   provenanceLens: boolean;
   onToggleProvenanceLens: () => void;
   onClearFormattingSafe: () => void;
+  hasSelection: boolean;
+  onConvertSelection: () => void;
   voiceSupported: boolean;
   voiceListening: boolean;
   voiceTranscribing: boolean;
@@ -31,6 +33,8 @@ export const StudioToolbar: React.FC<StudioToolbarProps> = ({
   provenanceLens,
   onToggleProvenanceLens,
   onClearFormattingSafe,
+  hasSelection,
+  onConvertSelection,
   voiceSupported,
   voiceListening,
   voiceTranscribing,
@@ -220,6 +224,16 @@ export const StudioToolbar: React.FC<StudioToolbarProps> = ({
           onClick={onClearFormattingSafe}
         >
           <ClearFormatIcon />
+        </button>
+        <button
+          type="button"
+          className="hws-tool-btn"
+          aria-label="Convert selection to AI content block"
+          title={hasSelection ? 'Convert selected text to an AI content block' : 'Select text first to convert it to an AI content block'}
+          aria-disabled={!hasSelection}
+          onClick={() => hasSelection && onConvertSelection()}
+        >
+          <span>AI block</span>
         </button>
       </div>
 
