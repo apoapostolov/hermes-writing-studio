@@ -252,7 +252,8 @@ export const StudioEditor: React.FC<StudioEditorProps> = ({
         ts: patch.ts,
       };
       const marks = [];
-      if (aiMarkType) {
+      const resetToPlaceholder = patch.reason === 'reset' || patch.phase === 'pending';
+      if (aiMarkType && !resetToPlaceholder) {
         marks.push(
           existingAi ??
             aiMarkType.create({

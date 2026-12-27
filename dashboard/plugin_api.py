@@ -242,6 +242,14 @@ class ZoneGenerateBody(BaseModel):
     docText: str = ""
     title: str = ""
     previousText: str = ""
+    sizeId: Optional[str] = None
+    styleId: Optional[str] = None
+
+
+class ZoneTemplateBody(BaseModel):
+    sizeId: str = ""
+    styleId: str = ""
+    instruction: str = ""
 
 
 class ZoneEditBody(BaseModel):
@@ -708,6 +716,12 @@ def _find_generation(zone: dict[str, Any]) -> Optional[dict[str, Any]]:
     return next((g for g in zone.get("generations") or [] if g["id"] == zone.get("currentGenerationId")), None)
 
 
+@router.get("/zone-templates")
+def get_zone_templates():
+    setting = _storage_mod.plugin_setting("zone_templates", "WRITING_STUDIO_ZONE_TEMPLATES")
+    return _zone_mod.load_zone_templates(setting=setting)
+
+
 @router.get("/documents/{doc_id}/zones")
 def list_zones(doc_id: str):
     storage, authority, _ = _runtime()
@@ -722,19 +736,45 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         raise HTTPException(status_code=400, detail="instruction is required")
     storage, authority, _ = _runtime()
     row, doc_node = authority.get_or_create_document(doc_id)
+    existing = storage.get_zone(zone_id)
     span = next((s for s in _zone_mod.extract_zone_spans(doc_node) if s["zoneId"] == zone_id), None)
     paragraph_text = (payload.paragraphText or "").strip() or (span or {}).get("paragraphText") or ""
     doc_text = (payload.docText or "").strip() or _zone_mod.document_plain_text(doc_node)
     title = (payload.title or "").strip() or row["title"]
+    setting = _storage_mod.plugin_setting("zone_templates", "WRITING_STUDIO_ZONE_TEMPLATES")
+    templates = _zone_mod.load_zone_templates(setting=setting)
+    size_id = (
+        (payload.sizeId or "").strip().lower()
+        if payload.sizeId is not None
+        else ((existing or {}).get("sizeId") or "")
+    )
+    style_id = (
+        (payload.styleId or "").strip().lower()
+        if payload.styleId is not None
+        else ((existing or {}).get("styleId") or "")
+    )
+    size_tpl = None
+    style_tpl = None
+    if size_id:
+        size_tpl = _zone_mod.find_zone_template(templates, "sizes", size_id)
+        if size_tpl is None:
+            raise HTTPException(status_code=400, detail=f"Unknown size template {size_id!r}")
+    if style_id:
+        style_tpl = _zone_mod.find_zone_template(templates, "styles", style_id)
+        if style_tpl is None:
+            raise HTTPException(status_code=400, detail=f"Unknown style template {style_id!r}")
     messages = _zone_mod.build_zone_messages(
         title=title,
         doc_text=doc_text,
         paragraph_text=paragraph_text,
         instruction=instruction,
         previous_text=(payload.previousText or "").strip() or None,
+        size_instruction=size_tpl["instruction"] if size_tpl else None,
+        style_instruction=style_tpl["instruction"] if style_tpl else None,
     )
+    max_tokens = int(size_tpl.get("maxTokens") or 700) if size_tpl else 700
     try:
-        raw = _llm_complete(messages, max_tokens=700, timeout=180.0)
+        raw = _llm_complete(messages, max_tokens=max_tokens, timeout=180.0)
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Background zone generation failed: {exc}") from exc
     text = _zone_mod.clean_zone_text(raw)
@@ -746,14 +786,27 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         instruction,
         text,
         source="generated",
-        context={"title": title, "paragraphText": paragraph_text[:1200]},
+        context={
+            "title": title,
+            "paragraphText": paragraph_text[:1200],
+            "sizeId": size_id,
+            "styleId": style_id,
+        },
+        size_id=size_id,
+        style_id=style_id,
     )
     storage.append_audit_log(
         "zone.generate",
         "background",
         doc_id,
         "allowed",
-        {"zoneId": zone_id, "instruction": instruction, "chars": len(text)},
+        {
+            "zoneId": zone_id,
+            "instruction": instruction,
+            "sizeId": size_id,
+            "styleId": style_id,
+            "chars": len(text),
+        },
     )
     _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
     return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
@@ -806,6 +859,43 @@ def edit_zone_text(doc_id: str, zone_id: str, payload: ZoneEditBody):
     )
     _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
     return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/template")
+def set_zone_template(doc_id: str, zone_id: str, payload: ZoneTemplateBody):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    existing = storage.get_zone(zone_id)
+    setting = _storage_mod.plugin_setting("zone_templates", "WRITING_STUDIO_ZONE_TEMPLATES")
+    templates = _zone_mod.load_zone_templates(setting=setting)
+    size_id = (payload.sizeId or "").strip().lower()
+    style_id = (payload.styleId or "").strip().lower()
+    if size_id and _zone_mod.find_zone_template(templates, "sizes", size_id) is None:
+        raise HTTPException(status_code=400, detail=f"Unknown size template {size_id!r}")
+    if style_id and _zone_mod.find_zone_template(templates, "styles", style_id) is None:
+        raise HTTPException(status_code=400, detail=f"Unknown style template {style_id!r}")
+    instruction = (payload.instruction or "").strip() or ((existing or {}).get("instruction") or "")
+    zone = storage.set_zone_template(doc_id, zone_id, size_id, style_id, instruction)
+    storage.append_audit_log(
+        "zone.template", "user", doc_id, "allowed", {"zoneId": zone_id, "sizeId": size_id, "styleId": style_id}
+    )
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
+
+
+@router.post("/documents/{doc_id}/zones/{zone_id}/reset")
+def reset_zone(doc_id: str, zone_id: str):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    existing = storage.get_zone(zone_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail=f"Zone {zone_id!r} not found")
+    zone = storage.reset_zone(zone_id)
+    if zone is None:
+        raise HTTPException(status_code=404, detail=f"Zone {zone_id!r} not found")
+    storage.append_audit_log("zone.reset", "user", doc_id, "allowed", {"zoneId": zone_id})
+    _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
+    return {"ok": True, "zone": zone, "generation": None}
 
 
 @router.post("/documents/{doc_id}/zones/{zone_id}/select")

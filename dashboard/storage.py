@@ -266,6 +266,8 @@ class StudioStorage:
                     instruction TEXT NOT NULL,
                     current_generation_id TEXT,
                     redo_stack TEXT NOT NULL DEFAULT '[]',
+                    size_id TEXT NOT NULL DEFAULT '',
+                    style_id TEXT NOT NULL DEFAULT '',
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -307,6 +309,16 @@ class StudioStorage:
                 CREATE INDEX IF NOT EXISTS idx_prompt_runs_doc ON prompt_runs (doc_id, created_at);
                 """
             )
+            # Forward migration for databases created before zone templates existed.
+            columns = {
+                str(row["name"]) for row in self.conn.execute("PRAGMA table_info(zone_state)").fetchall()
+            }
+            for column, ddl in (
+                ("size_id", "ALTER TABLE zone_state ADD COLUMN size_id TEXT NOT NULL DEFAULT ''"),
+                ("style_id", "ALTER TABLE zone_state ADD COLUMN style_id TEXT NOT NULL DEFAULT ''"),
+            ):
+                if column not in columns:
+                    self.conn.execute(ddl)
             self.conn.commit()
 
     def close(self) -> None:
@@ -783,6 +795,8 @@ class StudioStorage:
             "zoneId": row["zone_id"],
             "docId": row["doc_id"],
             "instruction": row["instruction"],
+            "sizeId": row.get("size_id") or "",
+            "styleId": row.get("style_id") or "",
             "currentGenerationId": current_id,
             "currentText": current["text"] if current else None,
             "currentIndex": current_index,
@@ -838,6 +852,8 @@ class StudioStorage:
         source: str = "generated",
         model: Optional[str] = None,
         context: Optional[dict[str, Any]] = None,
+        size_id: Optional[str] = None,
+        style_id: Optional[str] = None,
     ) -> dict[str, Any]:
         now = _utc_now()
         clean_text = (text or "").strip()
@@ -848,18 +864,25 @@ class StudioStorage:
             if row is None:
                 self.conn.execute(
                     """
-                    INSERT INTO zone_state (zone_id, doc_id, instruction, current_generation_id, redo_stack, created_at, updated_at)
-                    VALUES (?, ?, ?, NULL, '[]', ?, ?)
+                    INSERT INTO zone_state (zone_id, doc_id, instruction, current_generation_id, redo_stack, size_id, style_id, created_at, updated_at)
+                    VALUES (?, ?, ?, NULL, '[]', ?, ?, ?, ?)
                     """,
-                    (zone_id, doc_id, clean_instruction, now, now),
+                    (zone_id, doc_id, clean_instruction, (size_id or "").strip() or "", (style_id or "").strip() or "", now, now),
                 )
                 parent_id = None
             else:
                 parent_id = row["current_generation_id"]
-                if row["instruction"] != clean_instruction or row["doc_id"] != doc_id:
+                next_size = (size_id or "").strip() or (row["size_id"] if "size_id" in row.keys() else "") or ""
+                next_style = (style_id or "").strip() or (row["style_id"] if "style_id" in row.keys() else "") or ""
+                if (
+                    row["instruction"] != clean_instruction
+                    or row["doc_id"] != doc_id
+                    or (row["size_id"] if "size_id" in row.keys() else "") != next_size
+                    or (row["style_id"] if "style_id" in row.keys() else "") != next_style
+                ):
                     self.conn.execute(
-                        "UPDATE zone_state SET instruction = ?, doc_id = ? WHERE zone_id = ?",
-                        (clean_instruction, doc_id, zone_id),
+                        "UPDATE zone_state SET instruction = ?, doc_id = ?, size_id = ?, style_id = ? WHERE zone_id = ?",
+                        (clean_instruction, doc_id, next_size, next_style, zone_id),
                     )
             seq_row = self.conn.execute(
                 "SELECT COALESCE(MAX(seq), 0) AS m FROM zone_generations WHERE zone_id = ?", (zone_id,)
@@ -958,6 +981,45 @@ class StudioStorage:
                 )
             else:
                 raise ValueError("direction must be 'undo' or 'redo'")
+            self.conn.commit()
+        return self.get_zone(zone_id)
+
+    def set_zone_template(
+        self, doc_id: str, zone_id: str, size_id: str, style_id: str, instruction: str = ""
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        clean_size = (size_id or "").strip().lower()[:40]
+        clean_style = (style_id or "").strip().lower()[:40]
+        clean_instruction = (instruction or "").strip()[:500]
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                self.conn.execute(
+                    """
+                    INSERT INTO zone_state (zone_id, doc_id, instruction, current_generation_id, redo_stack, size_id, style_id, created_at, updated_at)
+                    VALUES (?, ?, ?, NULL, '[]', ?, ?, ?, ?)
+                    """,
+                    (zone_id, doc_id, clean_instruction, clean_size, clean_style, now, now),
+                )
+            else:
+                next_instruction = clean_instruction or row["instruction"]
+                self.conn.execute(
+                    "UPDATE zone_state SET size_id = ?, style_id = ?, instruction = ?, updated_at = ? WHERE zone_id = ?",
+                    (clean_size, clean_style, next_instruction, now, zone_id),
+                )
+            self.conn.commit()
+        return self.get_zone(zone_id)  # type: ignore[return-value]
+
+    def reset_zone(self, zone_id: str) -> Optional[dict[str, Any]]:
+        """Return a zone to its pending placeholder while keeping all generation history."""
+        with self._lock:
+            row = self.conn.execute("SELECT * FROM zone_state WHERE zone_id = ?", (zone_id,)).fetchone()
+            if row is None:
+                return None
+            self.conn.execute(
+                "UPDATE zone_state SET current_generation_id = NULL, redo_stack = '[]', updated_at = ? WHERE zone_id = ?",
+                (_utc_now(), zone_id),
+            )
             self.conn.commit()
         return self.get_zone(zone_id)
 

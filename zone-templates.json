@@ -1,0 +1,88 @@
+{
+  "sizes": [
+    {
+      "id": "short_sentence",
+      "label": "Short sentence",
+      "instruction": "Write exactly one short, crisp sentence (about 4–12 words).",
+      "maxTokens": 80
+    },
+    {
+      "id": "long_sentence",
+      "label": "Long sentence",
+      "instruction": "Write one longer, flowing sentence (about 18–35 words) with a clear main clause.",
+      "maxTokens": 160
+    },
+    {
+      "id": "few_sentences",
+      "label": "Few sentences",
+      "instruction": "Write two or three sentences.",
+      "maxTokens": 220
+    },
+    {
+      "id": "short_paragraph",
+      "label": "Short paragraph",
+      "instruction": "Write one short paragraph of about three to five sentences.",
+      "maxTokens": 340
+    },
+    {
+      "id": "long_paragraph",
+      "label": "Long paragraph",
+      "instruction": "Write one substantial paragraph of about six to ten sentences.",
+      "maxTokens": 620
+    },
+    {
+      "id": "multiple_paragraphs",
+      "label": "Multiple paragraphs",
+      "instruction": "Write two to four short paragraphs separated by blank lines.",
+      "maxTokens": 900
+    },
+    {
+      "id": "massive_text",
+      "label": "Massive text",
+      "instruction": "Write a thorough long-form passage of roughly 700–1200 words, organized into clear paragraphs.",
+      "maxTokens": 2200
+    }
+  ],
+  "styles": [
+    {
+      "id": "formal",
+      "label": "Formal",
+      "instruction": "Write in a polished, formal professional tone: complete sentences, precise wording, measured confidence, and no slang or emoji."
+    },
+    {
+      "id": "informal",
+      "label": "Informal",
+      "instruction": "Write in a relaxed, conversational first-person voice: contractions are welcome, phrasing stays direct and human, and it reads like talking to a smart colleague."
+    },
+    {
+      "id": "thought_leader",
+      "label": "Thought leader",
+      "instruction": "Write like a LinkedIn thought leader: open with a sharp point of view, back it with one concrete observation or example, and end with a clear takeaway or question. Confident, not salesy."
+    },
+    {
+      "id": "storyteller",
+      "label": "Storyteller",
+      "instruction": "Tell a short first-person story with a concrete moment, a little tension, and a lesson that connects back to the reader’s work."
+    },
+    {
+      "id": "contrarian",
+      "label": "Contrarian",
+      "instruction": "Challenge a common assumption in this space, explain why the conventional wisdom misses something important, and offer a sharper alternative frame."
+    },
+    {
+      "id": "how_to",
+      "label": "How-to",
+      "instruction": "Write practical, scannable advice: a brief setup followed by concrete steps or tips the reader can apply today."
+    },
+    {
+      "id": "data_driven",
+      "label": "Data-driven",
+      "instruction": "Lead with a specific number or trend, explain what it means, and avoid unsupported claims; flag assumptions where the data is incomplete."
+    },
+    {
+      "id": "executive_brief",
+      "label": "Executive brief",
+      "instruction": "Lead with the bottom line, support it with two or three crisp points, and close with the implication or decision for a busy leader."
+    }
+  ]
+}

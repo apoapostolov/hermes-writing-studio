@@ -342,6 +342,7 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
             <FloatingPromptPanel
               open={panelOpen}
               zones={zoneState.zones}
+              templates={zoneState.templates}
               focusedZoneId={focusedZoneId}
               onClose={() => setPanelOpen(false)}
               onFocusZone={(zoneId) => setFocusedZoneId(zoneId)}
@@ -358,7 +359,12 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
                 setFocusedZoneId(zoneId);
                 void zoneState.redo(zoneId);
               }}
+              onResetZone={(zoneId) => {
+                setFocusedZoneId(zoneId);
+                void zoneState.reset(zoneId);
+              }}
               onEditZone={(zoneId, instruction, text) => zoneState.editText(zoneId, instruction, text)}
+              onTemplateChange={(zoneId, sizeId, styleId) => zoneState.setTemplate(zoneId, sizeId, styleId)}
               onSelectGeneration={(zoneId, generationId) => {
                 setFocusedZoneId(zoneId);
                 void zoneState.selectGeneration(zoneId, generationId);

@@ -9,7 +9,10 @@ with document saves.
 
 from __future__ import annotations
 
+import json
+import os
 import re
+from pathlib import Path
 from typing import Any, Optional
 
 ZONE_MARK = "aiZone"
@@ -18,6 +21,194 @@ MAX_DOC_CONTEXT_CHARS = 16_000
 MAX_PARAGRAPH_CONTEXT_CHARS = 3_000
 MAX_INSTRUCTION_CHARS = 500
 TEXTBLOCK_TYPES = frozenset({"paragraph", "heading", "codeBlock"})
+_TEMPLATE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,39}$")
+DEFAULT_ZONE_SIZES: list[dict[str, Any]] = [
+    {
+        "id": "short_sentence",
+        "label": "Short sentence",
+        "instruction": "Write exactly one short, crisp sentence (about 4–12 words).",
+        "maxTokens": 80,
+    },
+    {
+        "id": "long_sentence",
+        "label": "Long sentence",
+        "instruction": "Write one longer, flowing sentence (about 18–35 words) with a clear main clause.",
+        "maxTokens": 160,
+    },
+    {
+        "id": "few_sentences",
+        "label": "Few sentences",
+        "instruction": "Write two or three sentences.",
+        "maxTokens": 220,
+    },
+    {
+        "id": "short_paragraph",
+        "label": "Short paragraph",
+        "instruction": "Write one short paragraph of about three to five sentences.",
+        "maxTokens": 340,
+    },
+    {
+        "id": "long_paragraph",
+        "label": "Long paragraph",
+        "instruction": "Write one substantial paragraph of about six to ten sentences.",
+        "maxTokens": 620,
+    },
+    {
+        "id": "multiple_paragraphs",
+        "label": "Multiple paragraphs",
+        "instruction": "Write two to four short paragraphs separated by blank lines.",
+        "maxTokens": 900,
+    },
+    {
+        "id": "massive_text",
+        "label": "Massive text",
+        "instruction": "Write a thorough long-form passage of roughly 700–1200 words, organized into clear paragraphs.",
+        "maxTokens": 2200,
+    },
+]
+DEFAULT_ZONE_STYLES: list[dict[str, Any]] = [
+    {
+        "id": "formal",
+        "label": "Formal",
+        "instruction": "Write in a polished, formal professional tone: complete sentences, precise wording, measured confidence, and no slang or emoji.",
+    },
+    {
+        "id": "informal",
+        "label": "Informal",
+        "instruction": "Write in a relaxed, conversational first-person voice: contractions are welcome, phrasing stays direct and human, and it reads like talking to a smart colleague.",
+    },
+    {
+        "id": "thought_leader",
+        "label": "Thought leader",
+        "instruction": "Write like a LinkedIn thought leader: open with a sharp point of view, back it with one concrete observation or example, and end with a clear takeaway or question. Confident, not salesy.",
+    },
+    {
+        "id": "storyteller",
+        "label": "Storyteller",
+        "instruction": "Tell a short first-person story with a concrete moment, a little tension, and a lesson that connects back to the reader’s work.",
+    },
+    {
+        "id": "contrarian",
+        "label": "Contrarian",
+        "instruction": "Challenge a common assumption in this space, explain why the conventional wisdom misses something important, and offer a sharper alternative frame.",
+    },
+    {
+        "id": "how_to",
+        "label": "How-to",
+        "instruction": "Write practical, scannable advice: a brief setup followed by concrete steps or tips the reader can apply today.",
+    },
+    {
+        "id": "data_driven",
+        "label": "Data-driven",
+        "instruction": "Lead with a specific number or trend, explain what it means, and avoid unsupported claims; flag assumptions where the data is incomplete.",
+    },
+    {
+        "id": "executive_brief",
+        "label": "Executive brief",
+        "instruction": "Lead with the bottom line, support it with two or three crisp points, and close with the implication or decision for a busy leader.",
+    },
+]
+
+
+def _hermes_home_path() -> Path:
+    try:
+        from hermes_constants import get_hermes_home  # type: ignore
+
+        return Path(get_hermes_home())
+    except Exception:
+        env = (os.environ.get("HERMES_HOME") or "").strip()
+        return Path(env).expanduser() if env else (Path.home() / ".hermes")
+
+
+def _normalize_template_list(raw: Any, kind: str) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        raise ValueError(f"zone templates '{kind}' must be a list")
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        tid = str(item.get("id") or "").strip().lower()
+        if not tid or not _TEMPLATE_ID_RE.match(tid) or tid in seen:
+            continue
+        instruction = str(item.get("instruction") or item.get("prompt") or "").strip()
+        if not instruction:
+            continue
+        label = str(item.get("label") or tid.replace("_", " ").title()).strip()[:80] or tid
+        entry: dict[str, Any] = {
+            "id": tid,
+            "label": label,
+            "instruction": instruction[:600],
+        }
+        max_tokens = item.get("maxTokens", item.get("max_tokens"))
+        if isinstance(max_tokens, (int, float)) and max_tokens > 0:
+            entry["maxTokens"] = max(32, min(int(max_tokens), 4000))
+        seen.add(tid)
+        out.append(entry)
+    if not out:
+        raise ValueError(f"zone templates '{kind}' has no usable entries")
+    return out
+
+
+def _apply_template_layer(base: dict[str, Any], raw: Any) -> None:
+    if isinstance(raw, str):
+        raw = raw.strip()
+        if not raw:
+            return
+        raw = json.loads(raw)
+    if not isinstance(raw, dict):
+        raise ValueError("zone templates must be a JSON object with 'sizes' and/or 'styles'")
+    for key in ("sizes", "styles"):
+        if key in raw:
+            base[key] = _normalize_template_list(raw[key], key)
+
+
+def load_zone_templates(
+    setting: Any = None,
+    home: Optional[Path] = None,
+    plugin_dir: Optional[Path] = None,
+) -> dict[str, Any]:
+    """Resolve zone size/style templates from built-ins, JSON files, and plugin settings.
+
+    Layer order (later wins): built-in defaults → repo ``zone-templates.json`` →
+    ``<hermes home>/writing-studio/zone-templates.json`` → ``zone_templates`` plugin
+    setting (JSON string or mapping). Each layer may replace ``sizes`` and/or ``styles``.
+    """
+    base: dict[str, Any] = {
+        "sizes": [dict(x) for x in DEFAULT_ZONE_SIZES],
+        "styles": [dict(x) for x in DEFAULT_ZONE_STYLES],
+    }
+    warnings: list[str] = []
+    root = plugin_dir if plugin_dir is not None else Path(__file__).resolve().parent.parent
+    candidates: list[tuple[str, Any]] = [
+        ("plugin zone-templates.json", root / "zone-templates.json"),
+        ("user zone-templates.json", _hermes_home_path().joinpath("writing-studio", "zone-templates.json") if home is None else Path(home) / "writing-studio" / "zone-templates.json"),
+    ]
+    for label, path in candidates:
+        try:
+            text = Path(path).read_text(encoding="utf-8")
+        except OSError:
+            continue
+        try:
+            _apply_template_layer(base, text)
+        except (ValueError, json.JSONDecodeError) as exc:
+            warnings.append(f"Ignored {label}: {exc}")
+    if setting is not None:
+        try:
+            _apply_template_layer(base, setting)
+        except (ValueError, json.JSONDecodeError, TypeError) as exc:
+            warnings.append(f"Ignored zone_templates setting: {exc}")
+    result: dict[str, Any] = {"sizes": base["sizes"], "styles": base["styles"]}
+    if warnings:
+        result["warnings"] = warnings
+    return result
+
+
+def find_zone_template(templates: dict[str, Any], kind: str, template_id: str) -> Optional[dict[str, Any]]:
+    tid = (template_id or "").strip().lower()
+    if not tid:
+        return None
+    return next((t for t in templates.get(kind) or [] if t["id"] == tid), None)
 
 
 def _inline_text(block: dict[str, Any]) -> str:
@@ -146,13 +337,19 @@ def extract_raw_instructions(block_text: str) -> list[str]:
 
 
 def clean_zone_text(raw: str) -> str:
-    """Normalize a model response into inline prose suitable for a paragraph zone."""
+    """Normalize a model response into inline prose suitable for a paragraph zone.
+
+    Single-line output collapses to one line; responses with blank-line paragraph
+    breaks keep those breaks (used by the multiple-paragraphs / massive-text sizes).
+    """
     text = (raw or "").strip()
     fence = re.match(r"^```[a-zA-Z0-9_-]*\s*\n?(.*?)\n?```$", text, re.DOTALL)
     if fence:
         text = fence.group(1).strip()
-    text = re.sub(r"\s+", " ", text).strip()
-    return text
+    if re.search(r"\n\s*\n", text):
+        paras = [re.sub(r"[ \t]+", " ", p).strip() for p in re.split(r"\n\s*\n+", text)]
+        return "\n\n".join(p for p in paras if p)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 def clean_prompt_response(raw: str) -> str:
@@ -179,17 +376,23 @@ def build_zone_messages(
     paragraph_text: str,
     instruction: str,
     previous_text: Optional[str] = None,
+    size_instruction: Optional[str] = None,
+    style_instruction: Optional[str] = None,
 ) -> list[dict[str, str]]:
     """Prompt for one inline zone: uses the whole document plus its containing paragraph."""
     clean_instruction = (instruction or "").strip()[:MAX_INSTRUCTION_CHARS]
+    clean_size = (size_instruction or "").strip()
+    clean_style = (style_instruction or "").strip()
     system = (
         "You are the inline AI zone engine inside Hermes Writing Studio. "
         "Replace one {instruction} placeholder in a draft with finished prose that reads "
         "seamlessly inside the containing paragraph. Use the whole document for context, "
         "facts, terminology, and voice, and match its tone and tense. "
         "Return only the replacement text for the zone: no braces, no instruction label, "
-        "no markdown code fences, and no commentary. Keep it concise and self-contained "
-        "because it sits inline in the paragraph."
+        "no markdown code fences, and no commentary. "
+        "By default keep it concise and self-contained because it sits inline in the paragraph; "
+        "if a SIZE CONSTRAINT or STYLE CONSTRAINT is given below, obey it strictly even when "
+        "it asks for multiple paragraphs or a long passage (separate paragraphs with blank lines)."
     )
     parts: list[str] = [
         f"DOCUMENT TITLE:\n{title.strip() or 'Untitled Draft'}",
@@ -197,6 +400,10 @@ def build_zone_messages(
         f"CONTAINING PARAGRAPH (the zone sits inline here):\n{_clip(paragraph_text, MAX_PARAGRAPH_CONTEXT_CHARS) or '(empty paragraph)'}",
         f"ZONE INSTRUCTION (replace this zone):\n{{{clean_instruction}}}",
     ]
+    if clean_size:
+        parts.append(f"SIZE CONSTRAINT (apply to this replacement):\n{clean_size}")
+    if clean_style:
+        parts.append(f"STYLE CONSTRAINT (apply to this replacement):\n{clean_style}")
     if previous_text and previous_text.strip():
         parts.append(
             "CURRENT ZONE TEXT (this is a regeneration/reroll; produce a noticeably "

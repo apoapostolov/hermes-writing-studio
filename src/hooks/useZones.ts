@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  fetchZoneTemplates,
   fetchZones,
   generateZone,
   redoZone,
+  resetZone,
   selectZoneGeneration,
+  setZoneTemplate,
   undoZone,
   updateZoneText,
   type ZoneGeneration,
@@ -12,18 +15,21 @@ import {
 import { useValue } from '@hermes/plugin-sdk';
 import { $docVersionTick } from './useDocumentState.ts';
 import { extractZonesFromContent, plainTextFromContent, type InlineZone } from '../shared/zones.ts';
+import { DEFAULT_ZONE_TEMPLATES, type ZoneTemplates } from '../shared/zoneTemplates.ts';
 
 export interface ZonePatch {
   seq: number;
   text: string;
   phase: 'pending' | 'generated';
   instruction: string;
-  reason: 'generate' | 'history' | 'manual';
+  reason: 'generate' | 'history' | 'manual' | 'reset';
   ts: string;
 }
 
 export interface ZoneItem extends InlineZone {
   record: ZoneRecord | null;
+  sizeId: string;
+  styleId: string;
   canUndo: boolean;
   canRedo: boolean;
   generations: ZoneGeneration[];
@@ -34,11 +40,14 @@ export interface ZoneItem extends InlineZone {
 export interface UseZonesResult {
   zones: ZoneItem[];
   patches: Record<string, ZonePatch>;
+  templates: ZoneTemplates;
   generate: (zone: ZoneItem) => Promise<void>;
   generateAllPending: () => Promise<void>;
   undo: (zoneId: string) => Promise<void>;
   redo: (zoneId: string) => Promise<void>;
+  reset: (zoneId: string) => Promise<void>;
   editText: (zoneId: string, instruction: string, text: string) => void;
+  setTemplate: (zoneId: string, sizeId: string, styleId: string) => void;
   selectGeneration: (zoneId: string, generationId: string) => Promise<void>;
   refreshZones: () => Promise<void>;
 }
@@ -54,6 +63,8 @@ export function useZones(
   const [busy, setBusy] = useState<Record<string, boolean>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [patches, setPatches] = useState<Record<string, ZonePatch>>({});
+  const [templates, setTemplates] = useState<ZoneTemplates>(DEFAULT_ZONE_TEMPLATES);
+  const [templateDraft, setTemplateDraft] = useState<Record<string, { sizeId: string; styleId: string }>>({});
 
   const patchSeqRef = useRef(0);
   const editTimersRef = useRef<Record<string, number>>({});
@@ -81,8 +92,24 @@ export function useZones(
     setErrors({});
     setPatches({});
     setBusy({});
+    setTemplateDraft({});
     void refreshZones();
   }, [docId, refreshZones]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void fetchZoneTemplates()
+      .then((res) => {
+        if (cancelled) return;
+        if (Array.isArray(res.sizes) && Array.isArray(res.styles)) {
+          setTemplates({ sizes: res.sizes, styles: res.styles, warnings: res.warnings });
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   useEffect(() => {
     void refreshZones();
@@ -108,9 +135,12 @@ export function useZones(
     () =>
       inlineZones.map((zone) => {
         const record = serverZones[zone.zoneId] ?? null;
+        const draft = templateDraft[zone.zoneId];
         return {
           ...zone,
           record,
+          sizeId: draft?.sizeId ?? record?.sizeId ?? '',
+          styleId: draft?.styleId ?? record?.styleId ?? '',
           canUndo: record?.canUndo ?? false,
           canRedo: record?.canRedo ?? false,
           generations: record?.generations ?? [],
@@ -118,7 +148,7 @@ export function useZones(
           error: errors[zone.zoneId] || '',
         };
       }),
-    [inlineZones, serverZones, busy, errors]
+    [inlineZones, serverZones, templateDraft, busy, errors]
   );
 
   const zonesRef = useRef(zones);
@@ -159,6 +189,8 @@ export function useZones(
           docText: plainTextFromContent(contentRef.current),
           title: titleRef.current,
           previousText,
+          sizeId: zone.sizeId,
+          styleId: zone.styleId,
         });
         if (docIdRef.current !== targetDoc) return;
         setServerZones((prev) => ({ ...prev, [zone.zoneId]: res.zone }));
@@ -219,6 +251,56 @@ export function useZones(
   const undo = useCallback((zoneId: string) => moveHistory(zoneId, 'undo'), [moveHistory]);
   const redo = useCallback((zoneId: string) => moveHistory(zoneId, 'redo'), [moveHistory]);
 
+  const reset = useCallback(
+    async (zoneId: string) => {
+      const targetDoc = docIdRef.current;
+      const pendingTimer = editTimersRef.current[zoneId];
+      if (pendingTimer) {
+        window.clearTimeout(pendingTimer);
+        delete editTimersRef.current[zoneId];
+      }
+      setBusy((prev) => ({ ...prev, [zoneId]: true }));
+      clearError(zoneId);
+      try {
+        const res = await resetZone(targetDoc, zoneId);
+        if (docIdRef.current !== targetDoc) return;
+        setServerZones((prev) => ({ ...prev, [zoneId]: res.zone }));
+        const instruction = res.zone.instruction || '';
+        applyPatch(zoneId, `{${instruction}}`, 'pending', instruction, 'reset');
+      } catch (err) {
+        if (docIdRef.current === targetDoc) {
+          setErrors((prev) => ({
+            ...prev,
+            [zoneId]: err instanceof Error ? err.message : 'Could not reset zone',
+          }));
+        }
+      } finally {
+        setBusy((prev) => ({ ...prev, [zoneId]: false }));
+      }
+    },
+    [applyPatch, clearError]
+  );
+
+  const setTemplate = useCallback(
+    (zoneId: string, sizeId: string, styleId: string) => {
+      setTemplateDraft((prev) => ({ ...prev, [zoneId]: { sizeId, styleId } }));
+      const targetDoc = docIdRef.current;
+      void setZoneTemplate(targetDoc, zoneId, sizeId, styleId)
+        .then((res) => {
+          if (docIdRef.current !== targetDoc) return;
+          setServerZones((prev) => ({ ...prev, [zoneId]: res.zone }));
+        })
+        .catch((err) => {
+          if (docIdRef.current !== targetDoc) return;
+          setErrors((prev) => ({
+            ...prev,
+            [zoneId]: err instanceof Error ? err.message : 'Could not save zone template',
+          }));
+        });
+    },
+    []
+  );
+
   const editText = useCallback(
     (zoneId: string, instruction: string, text: string) => {
       applyPatch(zoneId, text, 'generated', instruction, 'manual');
@@ -275,11 +357,14 @@ export function useZones(
   return {
     zones,
     patches,
+    templates,
     generate,
     generateAllPending,
     undo,
     redo,
+    reset,
     editText,
+    setTemplate,
     selectGeneration,
     refreshZones,
   };

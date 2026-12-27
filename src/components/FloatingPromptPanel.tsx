@@ -2,11 +2,13 @@ import type React from 'react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { PromptRun, ZoneGeneration } from '../api/studio-api.ts';
 import type { ZoneItem } from '../hooks/useZones.ts';
-import { CloseIcon, HistoryIcon, RedoIcon, UndoIcon, WandIcon } from './Icons.tsx';
+import { CloseIcon, HistoryIcon, RedoIcon, ResetIcon, UndoIcon, WandIcon } from './Icons.tsx';
+import type { ZoneTemplates } from '../shared/zoneTemplates.ts';
 
 interface FloatingPromptPanelProps {
   open: boolean;
   zones: ZoneItem[];
+  templates: ZoneTemplates;
   focusedZoneId: string | null;
   onClose: () => void;
   onFocusZone: (zoneId: string) => void;
@@ -14,7 +16,9 @@ interface FloatingPromptPanelProps {
   onGenerateAll: () => void;
   onUndoZone: (zoneId: string) => void;
   onRedoZone: (zoneId: string) => void;
+  onResetZone: (zoneId: string) => void;
   onEditZone: (zoneId: string, instruction: string, text: string) => void;
+  onTemplateChange: (zoneId: string, sizeId: string, styleId: string) => void;
   onSelectGeneration: (zoneId: string, generationId: string) => void;
   promptRuns: PromptRun[];
   onCopyPrompt: (text: string) => void;
@@ -35,23 +39,29 @@ function previewText(text: string, max = 64): string {
 
 interface ZoneCardProps {
   zone: ZoneItem;
+  templates: ZoneTemplates;
   focused: boolean;
   onFocus: () => void;
   onGenerate: () => void;
   onUndo: () => void;
   onRedo: () => void;
+  onReset: () => void;
   onEditText: (text: string) => void;
+  onTemplateChange: (sizeId: string, styleId: string) => void;
   onSelectGeneration: (generationId: string) => void;
 }
 
 const ZoneCard: React.FC<ZoneCardProps> = ({
   zone,
+  templates,
   focused,
   onFocus,
   onGenerate,
   onUndo,
   onRedo,
+  onReset,
   onEditText,
+  onTemplateChange,
   onSelectGeneration,
 }) => {
   const cardRef = useRef<HTMLDivElement | null>(null);
@@ -129,6 +139,41 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
         </p>
       )}
 
+      <div className="hws-zone-template-row">
+        <label className="hws-zone-template-field">
+          <span className="hws-zone-template-label">Size</span>
+          <select
+            className="hws-zone-template-select"
+            aria-label={`Size template for ${zone.instruction}`}
+            value={zone.sizeId}
+            onChange={(e) => onTemplateChange(e.target.value, zone.styleId)}
+          >
+            <option value="">Auto</option>
+            {templates.sizes.map((tpl) => (
+              <option key={tpl.id} value={tpl.id} title={tpl.instruction}>
+                {tpl.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="hws-zone-template-field">
+          <span className="hws-zone-template-label">Style</span>
+          <select
+            className="hws-zone-template-select"
+            aria-label={`Style template for ${zone.instruction}`}
+            value={zone.styleId}
+            onChange={(e) => onTemplateChange(zone.sizeId, e.target.value)}
+          >
+            <option value="">Default</option>
+            {templates.styles.map((tpl) => (
+              <option key={tpl.id} value={tpl.id} title={tpl.instruction}>
+                {tpl.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+
       {pending ? (
         <div className="hws-zone-placeholder">
           <code>{`{${zone.instruction}}`}</code>
@@ -169,6 +214,20 @@ const ZoneCard: React.FC<ZoneCardProps> = ({
         >
           <WandIcon />
           <span>{pending ? 'Generate' : 'Reroll'}</span>
+        </button>
+        <button
+          type="button"
+          className="hws-btn hws-fp-btn"
+          aria-label="Reset zone to original instruction"
+          title={`Reset to {${zone.instruction}}`}
+          aria-disabled={zone.busy || pending}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (!zone.busy && !pending) onReset();
+          }}
+        >
+          <ResetIcon />
+          <span>Reset</span>
         </button>
         <button
           type="button"
@@ -324,6 +383,7 @@ const PromptCard: React.FC<PromptCardProps> = ({ run, onCopy, onInsert }) => {
 export const FloatingPromptPanel: React.FC<FloatingPromptPanelProps> = ({
   open,
   zones,
+  templates,
   focusedZoneId,
   onClose,
   onFocusZone,
@@ -331,7 +391,9 @@ export const FloatingPromptPanel: React.FC<FloatingPromptPanelProps> = ({
   onGenerateAll,
   onUndoZone,
   onRedoZone,
+  onResetZone,
   onEditZone,
+  onTemplateChange,
   onSelectGeneration,
   promptRuns,
   onCopyPrompt,
@@ -417,12 +479,15 @@ export const FloatingPromptPanel: React.FC<FloatingPromptPanelProps> = ({
                 <ZoneCard
                   key={zone.zoneId}
                   zone={zone}
+                  templates={templates}
                   focused={focusedZoneId === zone.zoneId}
                   onFocus={() => onFocusZone(zone.zoneId)}
                   onGenerate={() => onGenerateZone(zone)}
                   onUndo={() => onUndoZone(zone.zoneId)}
                   onRedo={() => onRedoZone(zone.zoneId)}
+                  onReset={() => onResetZone(zone.zoneId)}
                   onEditText={(text) => onEditZone(zone.zoneId, zone.instruction, text)}
+                  onTemplateChange={(sizeId, styleId) => onTemplateChange(zone.zoneId, sizeId, styleId)}
                   onSelectGeneration={(genId) => onSelectGeneration(zone.zoneId, genId)}
                 />
               ))}

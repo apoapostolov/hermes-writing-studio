@@ -394,6 +394,183 @@ class TestZonesAndBackgroundPrompts(unittest.TestCase):
         )
         self.assertEqual(r.status_code, 400)
 
+    def test_zone_templates_defaults_and_config_layers(self) -> None:
+        engine = self.api_mod._zone_mod
+        defaults = engine.load_zone_templates(home=Path(self.tmp.name) / "empty-home")
+        size_ids = [s["id"] for s in defaults["sizes"]]
+        self.assertEqual(
+            size_ids,
+            [
+                "short_sentence",
+                "long_sentence",
+                "few_sentences",
+                "short_paragraph",
+                "long_paragraph",
+                "multiple_paragraphs",
+                "massive_text",
+            ],
+        )
+        style_ids = [s["id"] for s in defaults["styles"]]
+        self.assertIn("formal", style_ids)
+        self.assertIn("informal", style_ids)
+
+        # User JSON file overrides lists; plugin setting JSON overrides the file
+        user_home = Path(self.tmp.name) / "user-home"
+        ws_dir = user_home / "writing-studio"
+        ws_dir.mkdir(parents=True)
+        (ws_dir / "zone-templates.json").write_text(
+            '{"styles":[{"id":"formal","label":"Boardroom","instruction":"Sound like a CFO memo."}]}',
+            encoding="utf-8",
+        )
+        from_file = engine.load_zone_templates(home=user_home)
+        self.assertEqual([s["id"] for s in from_file["styles"]], ["formal"])
+        self.assertEqual(from_file["styles"][0]["label"], "Boardroom")
+        # Sizes untouched in that layer stay from defaults
+        self.assertEqual(len(from_file["sizes"]), 7)
+
+        from_setting = engine.load_zone_templates(
+            home=user_home,
+            setting='{"styles":[{"id":"casual","label":"Casual","instruction":"Write like a DM."}]}',
+        )
+        self.assertEqual([s["id"] for s in from_setting["styles"]], ["casual"])
+
+        # Malformed setting is ignored with a warning instead of breaking generation
+        broken = engine.load_zone_templates(home=user_home, setting="{not json")
+        self.assertTrue(broken.get("warnings"))
+        self.assertEqual([s["id"] for s in broken["styles"]], ["formal"])
+
+        # Multi-paragraph responses keep blank-line breaks instead of flattening
+        self.assertEqual(
+            engine.clean_zone_text("First paragraph.\n\nSecond paragraph."),
+            "First paragraph.\n\nSecond paragraph.",
+        )
+        self.assertEqual(engine.clean_zone_text(" one   line\nwrapped"), "one line wrapped")
+
+    def test_zone_templates_endpoint_and_generation_constraints(self) -> None:
+        doc_id = "doc_templates"
+        self._create_doc(doc_id)
+        self._llm_reply = "Concise formal valuation take."
+        r = self.client.get("/api/plugins/writing-studio/zone-templates")
+        self.assertEqual(r.status_code, 200, r.text)
+        data = r.json()
+        self.assertIn("short_sentence", [s["id"] for s in data["sizes"]])
+        self.assertIn("formal", [s["id"] for s in data["styles"]])
+
+        gen = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_t/generate",
+            json={
+                "instruction": "explain hasbro stock valuations",
+                "sizeId": "short_sentence",
+                "styleId": "formal",
+            },
+        )
+        self.assertEqual(gen.status_code, 200, gen.text)
+        zone = gen.json()["zone"]
+        self.assertEqual(zone["sizeId"], "short_sentence")
+        self.assertEqual(zone["styleId"], "formal")
+        self.assertEqual(zone["generations"][0]["context"]["sizeId"], "short_sentence")
+
+        prompt_text = "\n".join(m["content"] for m in self._llm_calls[-1])
+        self.assertIn("SIZE CONSTRAINT (apply to this replacement):", prompt_text)
+        self.assertIn("Write exactly one short, crisp sentence", prompt_text)
+        self.assertIn("STYLE CONSTRAINT (apply to this replacement):", prompt_text)
+        self.assertIn("polished, formal professional tone", prompt_text)
+        self.assertEqual(self._llm_calls[-1][0]["role"], "system")
+        self.assertIn("obey it strictly", self._llm_calls[-1][0]["content"])
+
+        # Explicit selection persists through template endpoint and is used by next generate
+        upd = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_t/template",
+            json={"sizeId": "short_paragraph", "styleId": "informal"},
+        )
+        self.assertEqual(upd.status_code, 200, upd.text)
+        self.assertEqual(upd.json()["zone"]["sizeId"], "short_paragraph")
+        self.assertEqual(upd.json()["zone"]["styleId"], "informal")
+        self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_t/generate",
+            json={"instruction": "explain hasbro stock valuations"},
+        )
+        prompt_text = "\n".join(m["content"] for m in self._llm_calls[-1])
+        self.assertIn("one short paragraph of about three to five sentences", prompt_text)
+        self.assertIn("relaxed, conversational first-person voice", prompt_text)
+
+        # Empty strings explicitly clear the stored template constraints
+        self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_t/generate",
+            json={"instruction": "explain hasbro stock valuations", "sizeId": "", "styleId": ""},
+        )
+        cleared = self._llm_calls[-1]
+        cleared_text = "\n".join(m["content"] for m in cleared)
+        self.assertNotIn("SIZE CONSTRAINT (apply to this replacement):", cleared_text)
+        self.assertNotIn("STYLE CONSTRAINT (apply to this replacement):", cleared_text)
+        self.assertEqual(self._llm_calls[-1][0]["role"], "system")
+
+        # Unknown template id is rejected
+        bad = self.client.post(
+            f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_t/generate",
+            json={"instruction": "anything", "sizeId": "nonexistent"},
+        )
+        self.assertEqual(bad.status_code, 400)
+
+    def test_reset_returns_to_pending_placeholder_and_keeps_history(self) -> None:
+        doc_id = "doc_reset"
+        self._create_doc(doc_id)
+        replies = iter(["First take.", "Second take."])
+        self._llm_reply = lambda _messages: next(replies)
+        url = f"/api/plugins/writing-studio/documents/{doc_id}/zones/zone_r"
+        self.client.post(f"{url}/generate", json={"instruction": "explain hasbro stock valuations"})
+        g2 = self.client.post(
+            f"{url}/generate", json={"instruction": "explain hasbro stock valuations", "sizeId": "few_sentences"}
+        ).json()
+        self.assertEqual(len(g2["zone"]["generations"]), 2)
+        gen_ids = [g["id"] for g in g2["zone"]["generations"]]
+
+        rst = self.client.post(f"{url}/reset", json={})
+        self.assertEqual(rst.status_code, 200, rst.text)
+        zone = rst.json()["zone"]
+        self.assertIsNone(zone["currentGenerationId"])
+        self.assertIsNone(zone["currentText"])
+        self.assertEqual(zone["currentIndex"], -1)
+        self.assertFalse(zone["canUndo"])
+        self.assertFalse(zone["canRedo"])
+        self.assertEqual([g["id"] for g in zone["generations"]], gen_ids)
+        self.assertEqual(zone["sizeId"], "few_sentences")
+
+        # Pending placeholder save keeps history intact (does not register manual edit)
+        self._put_doc(
+            doc_id,
+            [
+                {
+                    "type": "paragraph",
+                    "attrs": {"id": "blk_p1"},
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": "{explain hasbro stock valuations}",
+                            "marks": [_zone_mark("zone_r", "explain hasbro stock valuations", "pending")],
+                        }
+                    ],
+                }
+            ],
+        )
+        zones = self.client.get(f"/api/plugins/writing-studio/documents/{doc_id}/zones").json()["zones"]
+        z = next(x for x in zones if x["zoneId"] == "zone_r")
+        self.assertEqual(len(z["generations"]), 2)
+        self.assertIsNone(z["currentGenerationId"])
+
+        # Restoring a previous generation from history still works after reset
+        sel = self.client.post(f"{url}/select", json={"generationId": gen_ids[0]}).json()
+        self.assertEqual(sel["zone"]["currentGenerationId"], gen_ids[0])
+
+        # Generating after reset appends fresh history
+        self._llm_reply = "Third take."
+        self.client.post(f"{url}/reset", json={})
+        g3 = self.client.post(f"{url}/generate", json={"instruction": "explain hasbro stock valuations"}).json()
+        self.assertEqual(g3["zone"]["sizeId"], "few_sentences")
+        self.assertEqual(len(g3["zone"]["generations"]), 3)
+        self.assertEqual(g3["generation"]["seq"], 3)
+        self.assertIsNone(g3["generation"]["parentId"])
+
 
 if __name__ == "__main__":
     unittest.main()

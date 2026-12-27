@@ -57,6 +57,8 @@ export interface ZoneRecord {
   zoneId: string;
   docId: string;
   instruction: string;
+  sizeId?: string | null;
+  styleId?: string | null;
   currentGenerationId: string | null;
   currentText: string | null;
   currentIndex: number;
@@ -73,7 +75,10 @@ export interface ZoneGeneratePayload {
   docText: string;
   title: string;
   previousText?: string;
+  sizeId?: string;
+  styleId?: string;
 }
+
 
 export interface ZoneResponse {
   ok: boolean;
@@ -350,6 +355,23 @@ export const selectZoneGeneration = (docId: string, zoneId: string, generationId
     method: 'POST',
     body: { generationId },
   });
+
+export const resetZone = (docId: string, zoneId: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/reset`, {
+    method: 'POST',
+    body: {},
+  });
+
+export const setZoneTemplate = (docId: string, zoneId: string, sizeId: string, styleId: string, instruction?: string) =>
+  studioRest<ZoneResponse>(`${docPath(docId)}/zones/${encodeURIComponent(zoneId)}/template`, {
+    method: 'POST',
+    body: { sizeId, styleId, ...(instruction ? { instruction } : {}) },
+  });
+
+export const fetchZoneTemplates = () =>
+  studioRest<{ sizes: Array<{ id: string; label: string; instruction: string; maxTokens?: number }>; styles: Array<{ id: string; label: string; instruction: string; maxTokens?: number }>; warnings?: string[] }>(
+    '/zone-templates'
+  );
 
 export const runBackgroundPrompt = (docId: string | null, prompt: string, kind = 'general') =>
   studioRest<{ ok: boolean; run: PromptRun }>('/prompts', {

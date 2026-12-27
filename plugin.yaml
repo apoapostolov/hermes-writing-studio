@@ -17,6 +17,9 @@ config_schema:
   db_path:
     type: str
     description: "Explicit Writing Studio database path for this profile (default: <profile home>/writing-studio/studio.db)"
+  zone_templates:
+    type: str
+    description: "Optional JSON object of inline zone size/style templates ({sizes:[{id,label,instruction,maxTokens}], styles:[...]}); overrides zone-templates.json"
 provides_tools:
   - writing_studio_get_active
   - writing_studio_list_documents

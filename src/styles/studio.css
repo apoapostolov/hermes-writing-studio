@@ -816,6 +816,7 @@ dialog.hws-dialog::backdrop {
   position: relative;
   box-decoration-break: clone;
   -webkit-box-decoration-break: clone;
+  white-space: pre-wrap;
   cursor: pointer;
 }
 
@@ -1168,6 +1169,47 @@ dialog.hws-dialog::backdrop {
   font-size: 0.76rem;
   color: var(--hws-fg-muted);
   overflow-wrap: anywhere;
+}
+
+.hws-zone-template-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: 0.4rem;
+}
+
+.hws-zone-template-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.14rem;
+  min-width: 0;
+}
+
+.hws-zone-template-label {
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--hws-fg-muted);
+}
+
+.hws-zone-template-select {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--hws-border);
+  background: color-mix(in srgb, var(--hws-editor-bg) 86%, transparent);
+  color: var(--hws-fg);
+  font-family: var(--hws-font-sans);
+  font-size: 0.72rem;
+  padding: 0.15rem 0.35rem;
+  outline: none;
+}
+
+.hws-zone-template-select:focus-visible {
+  border-color: var(--hws-border-strong);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hws-primary) 35%, transparent);
 }
 
 .hws-zone-placeholder code {
