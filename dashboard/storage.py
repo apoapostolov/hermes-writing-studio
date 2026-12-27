@@ -248,6 +248,20 @@ class StudioStorage:
                     updated_epoch REAL NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS document_assistant (
+                    doc_id TEXT PRIMARY KEY,
+                    provider TEXT NOT NULL DEFAULT '',
+                    model TEXT NOT NULL DEFAULT '',
+                    thinking TEXT NOT NULL DEFAULT '',
+                    template_skills TEXT NOT NULL DEFAULT '["linkedin"]',
+                    core_skill TEXT NOT NULL DEFAULT 'linkedin',
+                    memory_text TEXT NOT NULL DEFAULT '',
+                    memory_updated_at TEXT NOT NULL DEFAULT '',
+                    memory_auto INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY (doc_id) REFERENCES documents (id) ON DELETE CASCADE
+                );
+
                 CREATE TABLE IF NOT EXISTS zone_state (
                     zone_id TEXT PRIMARY KEY,
                     doc_id TEXT NOT NULL,
@@ -476,6 +490,7 @@ class StudioStorage:
             self.conn.execute("DELETE FROM zone_generations WHERE doc_id = ?", (doc_id,))
             self.conn.execute("DELETE FROM zone_state WHERE doc_id = ?", (doc_id,))
             self.conn.execute("DELETE FROM prompt_runs WHERE doc_id = ?", (doc_id,))
+            self.conn.execute("DELETE FROM document_assistant WHERE doc_id = ?", (doc_id,))
             self.conn.commit()
             return cur.rowcount > 0
 
@@ -703,6 +718,65 @@ class StudioStorage:
         if time.time() - float(data.get("updated_epoch") or 0.0) > max_age_seconds:
             return None
         return data
+
+    # --- Document Assistant Settings ---
+
+    def get_document_assistant(self, doc_id: str) -> Optional[dict[str, Any]]:
+        with self._lock:
+            row = self.conn.execute(
+                "SELECT * FROM document_assistant WHERE doc_id = ?", (doc_id,)
+            ).fetchone()
+        return dict(row) if row else None
+
+    def save_document_assistant(
+        self,
+        doc_id: str,
+        *,
+        provider: str = "",
+        model: str = "",
+        thinking: str = "",
+        template_skills: Optional[list[str]] = None,
+        core_skill: str = "",
+        memory_text: str = "",
+        memory_updated_at: str = "",
+        memory_auto: bool = True,
+    ) -> dict[str, Any]:
+        now = _utc_now()
+        skills_json = json.dumps(list(template_skills or []), ensure_ascii=False)
+        with self._lock:
+            self.conn.execute(
+                """
+                INSERT INTO document_assistant (
+                    doc_id, provider, model, thinking, template_skills, core_skill,
+                    memory_text, memory_updated_at, memory_auto, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(doc_id) DO UPDATE SET
+                    provider = excluded.provider,
+                    model = excluded.model,
+                    thinking = excluded.thinking,
+                    template_skills = excluded.template_skills,
+                    core_skill = excluded.core_skill,
+                    memory_text = excluded.memory_text,
+                    memory_updated_at = excluded.memory_updated_at,
+                    memory_auto = excluded.memory_auto,
+                    updated_at = excluded.updated_at
+                """,
+                (
+                    doc_id,
+                    provider,
+                    model,
+                    thinking,
+                    skills_json,
+                    core_skill,
+                    memory_text,
+                    memory_updated_at,
+                    1 if memory_auto else 0,
+                    now,
+                ),
+            )
+            self.conn.commit()
+        return self.get_document_assistant(doc_id) or {}
 
     # --- Inline AI Zones & Generation History ---
 

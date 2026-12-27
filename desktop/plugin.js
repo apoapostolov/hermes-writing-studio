@@ -112,6 +112,20 @@ const setZoneTemplate = (docId, zoneId, sizeId, styleId, instruction) => studioR
 const fetchZoneTemplates = () => studioRest(
   "/zone-templates"
 );
+const fetchAssistant = (docId) => studioRest(`${docPath(docId)}/assistant`);
+const updateAssistant = (docId, patch) => studioRest(`${docPath(docId)}/assistant`, {
+  method: "PUT",
+  body: patch
+});
+const fetchSkills = () => studioRest("/skills");
+const updateAssistantMemory = (docId, content) => studioRest(`${docPath(docId)}/assistant/memory`, {
+  method: "PUT",
+  body: { content }
+});
+const refreshAssistantMemory = (docId) => studioRest(`${docPath(docId)}/assistant/memory/refresh`, {
+  method: "POST",
+  body: {}
+});
 const runBackgroundPrompt = (docId, prompt, kind = "general") => studioRest("/prompts", {
   method: "POST",
   body: { docId: docId || "", prompt, kind },
@@ -32314,8 +32328,7 @@ function useDocumentState() {
   const applyFetchedDoc = useCallback((res) => {
     const nextSig = JSON.stringify({
       u: res.document.updated_at,
-      p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
-      d: res.dictationCount ?? 0
+      p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`)
     });
     if (nextSig === docSignatureRef.current) {
       return;
@@ -32327,7 +32340,6 @@ function useDocumentState() {
     $activeStats.set(res.stats);
     setOutline(res.outline);
     setPendingApprovals(res.pendingApprovals ?? []);
-    setDictationCount(res.dictationCount ?? 0);
     setUserEditedBlocks(res.document.userEditedBlocks ?? []);
   }, []);
   const loadDoc = useCallback(
@@ -32379,8 +32391,7 @@ function useDocumentState() {
         const res = await saveDocument(docId, nextTitle, nextContent);
         docSignatureRef.current = JSON.stringify({
           u: res.document.updated_at,
-          p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
-          d: res.dictationCount ?? dictationCount
+          p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`)
         });
         setStats(res.stats);
         $activeStats.set(res.stats);
@@ -32498,7 +32509,7 @@ function useDocumentState() {
       });
       try {
         const res = await recordDictation(docId, transcript, "editor");
-        setDictationCount(res.dictationCount);
+        setDictationCount((n) => n + 1);
       } catch {
         setDictationCount((c) => c + 1);
       }
@@ -33602,12 +33613,520 @@ const StudioAssistantContent = ({
   ] });
 };
 
+function useStudioAssistant(docId, savedTick) {
+  const [config, setConfig] = useState(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const docIdRef = useRef(docId);
+  docIdRef.current = docId;
+  const refresh = useCallback(async () => {
+    if (!docId) return;
+    const target = docId;
+    try {
+      const res = await fetchAssistant(target);
+      if (docIdRef.current !== target) return;
+      setConfig(res.assistant);
+      setError("");
+    } catch (err) {
+      if (docIdRef.current !== target) return;
+      setError(err instanceof Error ? err.message : "Could not load Studio Assistant settings.");
+    } finally {
+      if (docIdRef.current === target) setLoading(false);
+    }
+  }, [docId]);
+  useEffect(() => {
+    setLoading(true);
+    setConfig(null);
+    setError("");
+    void refresh();
+  }, [refresh]);
+  useEffect(() => {
+    if (!savedTick || !docId) return;
+    const target = docId;
+    void fetchAssistant(target).then((res) => {
+      if (docIdRef.current !== target) return;
+      setConfig((prev) => {
+        if (!prev) return res.assistant;
+        return {
+          ...prev,
+          memory: res.assistant.memory,
+          updatedAt: res.assistant.updatedAt
+        };
+      });
+    }).catch(() => void 0);
+  }, [savedTick, docId]);
+  const update = useCallback(
+    async (patch) => {
+      if (!docId) return null;
+      setSaving(true);
+      try {
+        const res = await updateAssistant(docId, patch);
+        setConfig(res.assistant);
+        setError("");
+        return res.assistant;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not save Studio Assistant settings.");
+        return null;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [docId]
+  );
+  const updateMemory = useCallback(
+    async (content) => {
+      if (!docId) return null;
+      setSaving(true);
+      try {
+        const res = await updateAssistantMemory(docId, content);
+        setConfig(res.assistant);
+        setError("");
+        return res.assistant;
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Could not save the memory file.");
+        return null;
+      } finally {
+        setSaving(false);
+      }
+    },
+    [docId]
+  );
+  const refreshMemory = useCallback(async () => {
+    if (!docId) return null;
+    setSaving(true);
+    try {
+      const res = await refreshAssistantMemory(docId);
+      setConfig(res.assistant);
+      setError("");
+      return res.assistant;
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not refresh memory from generated posts.");
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  }, [docId]);
+  return { config, loading, saving, error, refresh, update, updateMemory, refreshMemory };
+}
+
+const FALLBACK_THINKING = [
+  { id: "", label: "Default" },
+  { id: "none", label: "Off" },
+  { id: "minimal", label: "Minimal" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "xhigh", label: "X High" },
+  { id: "max", label: "Max" },
+  { id: "ultra", label: "Ultra" }
+];
+function modelSlug(model) {
+  if (typeof model === "string") return model;
+  if (model && typeof model === "object") {
+    const row = model;
+    return String(row.id || row.name || row.slug || "");
+  }
+  return "";
+}
+function normalizeCatalog(raw) {
+  const data = raw && typeof raw === "object" ? raw : {};
+  const rows = Array.isArray(data.providers) ? data.providers : [];
+  const providers = [];
+  for (const row of rows) {
+    if (!row || typeof row !== "object") continue;
+    const p = row;
+    const slug = String(p.slug || p.id || "").trim();
+    if (!slug) continue;
+    const models = [];
+    if (Array.isArray(p.models)) {
+      for (const m of p.models) {
+        const slugModel = modelSlug(m);
+        if (slugModel && !models.includes(slugModel)) models.push(slugModel);
+      }
+    }
+    providers.push({ slug, name: String(p.name || slug), models });
+  }
+  return {
+    providers,
+    provider: String(data.provider || ""),
+    model: modelSlug(data.model)
+  };
+}
+const StudioAssistantSettings = ({ docId, savedTick }) => {
+  const assistant = useStudioAssistant(docId, savedTick);
+  const { config, saving, error } = assistant;
+  const [catalog, setCatalog] = useState(null);
+  const [catalogError, setCatalogError] = useState("");
+  const [templateOpen, setTemplateOpen] = useState(false);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [skills, setSkills] = useState([]);
+  const [skillsLoading, setSkillsLoading] = useState(false);
+  const [skillsError, setSkillsError] = useState("");
+  const [skillQuery, setSkillQuery] = useState("");
+  const [draftSkills, setDraftSkills] = useState([]);
+  const [draftCore, setDraftCore] = useState("");
+  const [memoryDraft, setMemoryDraft] = useState("");
+  const [localNotice, setLocalNotice] = useState("");
+  useEffect(() => {
+    const request = host.request;
+    if (typeof request !== "function") return;
+    let dead = false;
+    request("model.options", { explicit_only: true }).then((res) => {
+      if (dead) return;
+      setCatalog(normalizeCatalog(res));
+      setCatalogError("");
+    }).catch((err) => {
+      if (dead) return;
+      setCatalog({ providers: [], provider: "", model: "" });
+      setCatalogError(err instanceof Error ? err.message : "Could not load model options.");
+    });
+    return () => {
+      dead = true;
+    };
+  }, [docId]);
+  const loadSkills = useCallback(async () => {
+    setSkillsLoading(true);
+    try {
+      const res = await fetchSkills();
+      setSkills(res.skills || []);
+      setSkillsError("");
+    } catch (err) {
+      setSkillsError(err instanceof Error ? err.message : "Could not load skills.");
+    } finally {
+      setSkillsLoading(false);
+    }
+  }, []);
+  const providers = useMemo(() => {
+    const rows = [...catalog?.providers || []];
+    const savedProvider = config?.provider || "";
+    if (savedProvider && !rows.some((p) => p.slug === savedProvider)) {
+      rows.unshift({ slug: savedProvider, name: savedProvider, models: config?.model ? [config.model] : [] });
+    }
+    return rows;
+  }, [catalog, config?.provider, config?.model]);
+  const selectedProvider = config?.provider || catalog?.provider || providers[0]?.slug || "";
+  const providerRow = providers.find((p) => p.slug === selectedProvider) || null;
+  const modelChoices = useMemo(() => {
+    const models = [...providerRow?.models || []];
+    const savedModel = config?.model || (selectedProvider === (catalog?.provider || "") ? catalog?.model || "" : "");
+    if (savedModel && !models.includes(savedModel)) models.unshift(savedModel);
+    return models;
+  }, [providerRow, config?.model, catalog?.provider, catalog?.model, selectedProvider]);
+  const selectedModel = config?.model || (selectedProvider === (catalog?.provider || "") ? catalog?.model || "" : "") || modelChoices[0] || "";
+  const selectedThinking = config?.thinking ?? "";
+  const thinkingLevels = config?.thinkingLevels?.length ? config.thinkingLevels : FALLBACK_THINKING;
+  const persist = async (patch, notice = "") => {
+    const saved = await assistant.update(patch);
+    if (saved) {
+      setLocalNotice(notice);
+      window.setTimeout(() => setLocalNotice(""), 2200);
+    }
+    return saved;
+  };
+  const handleProviderChange = (nextProvider) => {
+    const row = providers.find((p) => p.slug === nextProvider);
+    const currentModel = config?.model || "";
+    const nextModel = row?.models.includes(currentModel) ? currentModel : row?.models[0] || currentModel || "";
+    void persist({ provider: nextProvider, model: nextModel });
+  };
+  const openTemplate = () => {
+    const cfg = config;
+    setDraftSkills(cfg?.templateSkills?.length ? [...cfg.templateSkills] : ["linkedin"]);
+    setDraftCore(cfg?.coreSkill || cfg?.templateSkills?.[0] || "linkedin");
+    setSkillQuery("");
+    setTemplateOpen(true);
+    if (!skills.length) void loadSkills();
+  };
+  const toggleDraftSkill = (name) => {
+    const next = draftSkills.includes(name) ? draftSkills.filter((s) => s !== name) : [...draftSkills, name];
+    setDraftSkills(next);
+    if (!next.includes(draftCore)) setDraftCore(next[0] || "");
+  };
+  const makeCoreSkill = (name) => {
+    setDraftSkills((prev) => prev.includes(name) ? prev : [...prev, name]);
+    setDraftCore(name);
+  };
+  const saveTemplate = async () => {
+    if (!draftSkills.length) return;
+    const core = draftSkills.includes(draftCore) ? draftCore : draftSkills[0];
+    const saved = await persist({ templateSkills: draftSkills, coreSkill: core }, "Template saved.");
+    if (saved) setTemplateOpen(false);
+  };
+  const openMemory = () => {
+    setMemoryDraft(config?.memory.content || "");
+    setLocalNotice("");
+    setMemoryOpen(true);
+  };
+  const saveMemory = async () => {
+    const saved = await assistant.updateMemory(memoryDraft);
+    if (saved) {
+      setLocalNotice("Memory file saved.");
+      setMemoryOpen(false);
+    }
+  };
+  const refreshMemoryInModal = async () => {
+    const saved = await assistant.refreshMemory();
+    if (saved) {
+      setMemoryDraft(saved.memory.content);
+      setLocalNotice(`Refreshed from ${saved.memory.generatedCount} generated post${saved.memory.generatedCount === 1 ? "" : "s"}.`);
+    }
+  };
+  const refreshMemoryInSidebar = async () => {
+    const saved = await assistant.refreshMemory();
+    if (saved) {
+      setLocalNotice(`Memory refreshed from ${saved.memory.generatedCount} generated post${saved.memory.generatedCount === 1 ? "" : "s"}.`);
+      window.setTimeout(() => setLocalNotice(""), 2600);
+    }
+  };
+  const visibleSkills = useMemo(() => {
+    const q = skillQuery.trim().toLowerCase();
+    return skills.filter((sk) => {
+      if (!q) return true;
+      return sk.name.toLowerCase().includes(q) || (sk.description || "").toLowerCase().includes(q) || (sk.category || "").toLowerCase().includes(q);
+    });
+  }, [skills, skillQuery]);
+  const templateNames = config?.templateSkills?.length ? config.templateSkills : ["linkedin"];
+  const coreSkill = config?.coreSkill || templateNames[0] || "linkedin";
+  return /* @__PURE__ */ jsxs("div", { className: "hws-assistant-form", "aria-label": "Studio assistant model, template, and memory", children: [
+    /* @__PURE__ */ jsxs("div", { className: "hws-assistant-grid", children: [
+      /* @__PURE__ */ jsxs("label", { className: "hws-assistant-field", children: [
+        /* @__PURE__ */ jsx("span", { className: "hws-assistant-label", children: "Provider" }),
+        /* @__PURE__ */ jsxs(
+          "select",
+          {
+            className: "hws-assistant-select",
+            "aria-label": "Studio Assistant provider",
+            value: selectedProvider,
+            disabled: saving,
+            onChange: (e) => handleProviderChange(e.target.value),
+            children: [
+              !providers.length && /* @__PURE__ */ jsx("option", { value: selectedProvider, children: selectedProvider || "Active provider" }),
+              providers.map((p) => /* @__PURE__ */ jsx("option", { value: p.slug, children: p.name === p.slug ? p.slug : `${p.name} (${p.slug})` }, p.slug))
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("label", { className: "hws-assistant-field", children: [
+        /* @__PURE__ */ jsx("span", { className: "hws-assistant-label", children: "Model" }),
+        /* @__PURE__ */ jsxs(
+          "select",
+          {
+            className: "hws-assistant-select",
+            "aria-label": "Studio Assistant model",
+            value: selectedModel,
+            disabled: saving,
+            onChange: (e) => void persist({ model: e.target.value }),
+            children: [
+              !modelChoices.length && /* @__PURE__ */ jsx("option", { value: selectedModel, children: selectedModel || "Active model" }),
+              modelChoices.map((m) => /* @__PURE__ */ jsx("option", { value: m, children: m }, m))
+            ]
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("label", { className: "hws-assistant-field", children: [
+        /* @__PURE__ */ jsx("span", { className: "hws-assistant-label", children: "Thinking" }),
+        /* @__PURE__ */ jsx(
+          "select",
+          {
+            className: "hws-assistant-select",
+            "aria-label": "Studio Assistant thinking level",
+            value: selectedThinking,
+            disabled: saving,
+            onChange: (e) => void persist({ thinking: e.target.value }),
+            children: thinkingLevels.map((level) => /* @__PURE__ */ jsx("option", { value: level.id, children: level.label }, level.id || "default"))
+          }
+        )
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxs("div", { className: "hws-assistant-block", children: [
+      /* @__PURE__ */ jsxs("div", { className: "hws-assistant-block-head", children: [
+        /* @__PURE__ */ jsx("span", { className: "hws-assistant-label", children: "Template" }),
+        /* @__PURE__ */ jsx("button", { type: "button", className: "hws-assistant-link", onClick: openTemplate, children: "Edit template" })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hws-template-summary", "data-testid": "template-summary", children: [
+        /* @__PURE__ */ jsxs("span", { className: "hws-template-core", title: "Core soul of this document", children: [
+          "★ ",
+          coreSkill
+        ] }),
+        /* @__PURE__ */ jsx("span", { className: "hws-template-skills", children: templateNames.length > 1 ? `+ ${templateNames.filter((s) => s !== coreSkill).join(", ")}` : "Core soul skill" })
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxs("div", { className: "hws-assistant-block", children: [
+      /* @__PURE__ */ jsxs("div", { className: "hws-assistant-block-head", children: [
+        /* @__PURE__ */ jsx("span", { className: "hws-assistant-label", children: "Memories" }),
+        /* @__PURE__ */ jsxs("span", { className: "hws-assistant-memory-actions", children: [
+          /* @__PURE__ */ jsx("button", { type: "button", className: "hws-assistant-link", onClick: openMemory, children: "Edit" }),
+          /* @__PURE__ */ jsx(
+            "button",
+            {
+              type: "button",
+              className: "hws-assistant-link",
+              disabled: saving,
+              onClick: () => void refreshMemoryInSidebar(),
+              title: "Rebuild the memory file from generated posts in this document",
+              children: "Sync"
+            }
+          )
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hws-memory-card", "data-testid": "memory-summary", children: [
+        /* @__PURE__ */ jsxs("div", { className: "hws-memory-meta", children: [
+          /* @__PURE__ */ jsx("span", { className: "hws-memory-file", children: config?.memory.relativePath || `memories/${docId}.md` }),
+          /* @__PURE__ */ jsxs("span", { className: "hws-memory-pill", children: [
+            config?.memory.generatedCount ?? 0,
+            " generated post",
+            (config?.memory.generatedCount ?? 0) === 1 ? "" : "s"
+          ] })
+        ] }),
+        /* @__PURE__ */ jsx("p", { className: "hws-memory-preview", children: config?.memory.preview || "Special memory file derived from generated posts in this document." }),
+        /* @__PURE__ */ jsx("span", { className: "hws-memory-mode", children: config?.memory.auto ? "Auto-updates from generated posts" : "Manual edits (Sync to rebuild)" })
+      ] })
+    ] }),
+    (saving || localNotice || error || catalogError) && /* @__PURE__ */ jsx("p", { className: `hws-assistant-status${error || catalogError ? " is-error" : ""}`, role: error || catalogError ? "alert" : "status", children: error || catalogError || localNotice || "Saving…" }),
+    /* @__PURE__ */ jsxs(ModalDialog, { isOpen: templateOpen, onClose: () => setTemplateOpen(false), titleId: "hws-template-dialog-title", children: [
+      /* @__PURE__ */ jsxs("div", { className: "hws-dialog-header", children: [
+        /* @__PURE__ */ jsx("h3", { id: "hws-template-dialog-title", children: "Document template" }),
+        /* @__PURE__ */ jsx("button", { type: "button", className: "hws-btn", onClick: () => setTemplateOpen(false), children: "Close" })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hws-dialog-body hws-template-dialog-body", children: [
+        /* @__PURE__ */ jsx("p", { className: "hws-template-help", children: "Assign one or more skills to this document. Pick one as the core soul; the default is the bundled LinkedIn skill." }),
+        /* @__PURE__ */ jsx(
+          "input",
+          {
+            type: "search",
+            className: "hws-template-search",
+            placeholder: "Search skills…",
+            "aria-label": "Search skills",
+            value: skillQuery,
+            onChange: (e) => setSkillQuery(e.target.value)
+          }
+        ),
+        /* @__PURE__ */ jsxs("div", { className: "hws-template-selection", "data-testid": "template-selection", children: [
+          /* @__PURE__ */ jsxs("span", { className: "hws-template-core", children: [
+            "★ Core soul: ",
+            draftCore || "none"
+          ] }),
+          /* @__PURE__ */ jsxs("span", { children: [
+            draftSkills.length,
+            " selected"
+          ] })
+        ] }),
+        skillsLoading && /* @__PURE__ */ jsx("p", { className: "hws-template-help", children: "Loading skills…" }),
+        skillsError && /* @__PURE__ */ jsx("p", { className: "hws-assistant-status is-error", role: "alert", children: skillsError }),
+        /* @__PURE__ */ jsxs("div", { className: "hws-skill-list", role: "listbox", "aria-label": "Skills", "aria-multiselectable": "true", children: [
+          visibleSkills.map((sk) => {
+            const checked = draftSkills.includes(sk.name);
+            const isCore = checked && draftCore === sk.name;
+            return /* @__PURE__ */ jsxs(
+              "div",
+              {
+                className: `hws-skill-row${checked ? " is-selected" : ""}${isCore ? " is-core" : ""}`,
+                "data-skill-name": sk.name,
+                children: [
+                  /* @__PURE__ */ jsxs("label", { className: "hws-skill-check", children: [
+                    /* @__PURE__ */ jsx(
+                      "input",
+                      {
+                        type: "checkbox",
+                        checked,
+                        onChange: () => toggleDraftSkill(sk.name),
+                        "aria-label": `Include skill ${sk.name}`
+                      }
+                    ),
+                    /* @__PURE__ */ jsx("span", { className: "hws-skill-name", children: sk.name }),
+                    sk.source === "bundled" && /* @__PURE__ */ jsx("span", { className: "hws-skill-badge", children: "bundled" })
+                  ] }),
+                  /* @__PURE__ */ jsx(
+                    "button",
+                    {
+                      type: "button",
+                      className: `hws-skill-core${isCore ? " is-core" : ""}`,
+                      "aria-pressed": isCore,
+                      "aria-label": `Set ${sk.name} as core soul`,
+                      title: "Core soul of the document",
+                      onClick: () => makeCoreSkill(sk.name),
+                      children: "★ Core"
+                    }
+                  ),
+                  sk.description && /* @__PURE__ */ jsx("p", { className: "hws-skill-desc", children: sk.description })
+                ]
+              },
+              sk.name
+            );
+          }),
+          !skillsLoading && !visibleSkills.length && /* @__PURE__ */ jsx("p", { className: "hws-template-help", children: "No matching skills." })
+        ] })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hws-dialog-footer", children: [
+        /* @__PURE__ */ jsx("button", { type: "button", className: "hws-btn", onClick: () => setTemplateOpen(false), children: "Cancel" }),
+        /* @__PURE__ */ jsx(
+          "button",
+          {
+            type: "button",
+            className: "hws-btn hws-btn-primary",
+            disabled: saving || !draftSkills.length,
+            onClick: () => void saveTemplate(),
+            children: "Save template"
+          }
+        )
+      ] })
+    ] }),
+    /* @__PURE__ */ jsxs(ModalDialog, { isOpen: memoryOpen, onClose: () => setMemoryOpen(false), titleId: "hws-memory-dialog-title", children: [
+      /* @__PURE__ */ jsxs("div", { className: "hws-dialog-header", children: [
+        /* @__PURE__ */ jsx("h3", { id: "hws-memory-dialog-title", children: "Studio memory file" }),
+        /* @__PURE__ */ jsx("button", { type: "button", className: "hws-btn", onClick: () => setMemoryOpen(false), children: "Close" })
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hws-dialog-body hws-memory-dialog-body", children: [
+        /* @__PURE__ */ jsxs("p", { className: "hws-template-help", children: [
+          config?.memory.relativePath || `memories/${docId}.md`,
+          " is a special Writing Studio memory file based on generated posts from this document. It stays separate from Hermes agent memories."
+        ] }),
+        /* @__PURE__ */ jsx(
+          "textarea",
+          {
+            className: "hws-memory-textarea",
+            "aria-label": "Studio memory file content",
+            value: memoryDraft,
+            onChange: (e) => setMemoryDraft(e.target.value),
+            rows: 14,
+            spellCheck: false
+          }
+        )
+      ] }),
+      /* @__PURE__ */ jsxs("div", { className: "hws-dialog-footer", children: [
+        /* @__PURE__ */ jsx(
+          "button",
+          {
+            type: "button",
+            className: "hws-btn",
+            disabled: saving,
+            onClick: () => void refreshMemoryInModal(),
+            children: "Rebuild from generated posts"
+          }
+        ),
+        /* @__PURE__ */ jsx("span", { style: { flex: 1 } }),
+        /* @__PURE__ */ jsx("button", { type: "button", className: "hws-btn", onClick: () => setMemoryOpen(false), children: "Cancel" }),
+        /* @__PURE__ */ jsx(
+          "button",
+          {
+            type: "button",
+            className: "hws-btn hws-btn-primary",
+            disabled: saving,
+            onClick: () => void saveMemory(),
+            children: "Save memory"
+          }
+        )
+      ] })
+    ] })
+  ] });
+};
+
 const NoctowlRail = ({
+  docId,
+  savedTick,
   outline,
-  dictationCount,
   pendingApprovals,
-  context,
-  backendOnline,
   onResolveApproval,
   onSelectHeading,
   onRunPrompt,
@@ -33628,7 +34147,6 @@ const NoctowlRail = ({
   onInsertPrompt
 }) => {
   const activeProfile = useValue(host.state.profile);
-  const activeModel = useValue(host.state.model);
   return /* @__PURE__ */ jsxs("aside", { "aria-label": "Agent workspace", className: "hws-rail", children: [
     pendingApprovals.length > 0 && /* @__PURE__ */ jsxs("section", { className: "hws-rail-section", "aria-label": "Pending approvals", children: [
       /* @__PURE__ */ jsx("div", { className: "hws-rail-heading", children: /* @__PURE__ */ jsxs("span", { style: { display: "inline-flex", alignItems: "center", gap: "0.35rem", color: "#f59e0b" }, children: [
@@ -33674,24 +34192,7 @@ const NoctowlRail = ({
         ] }),
         /* @__PURE__ */ jsx("span", { style: { fontFamily: "var(--hws-font-mono)", fontSize: "0.7rem", color: "var(--hws-fg-subtle)" }, children: activeProfile || "default" })
       ] }),
-      /* @__PURE__ */ jsxs("div", { className: "hws-card", style: { display: "flex", flexDirection: "column", gap: "0.35rem" }, children: [
-        /* @__PURE__ */ jsxs("div", { style: { color: "var(--hws-fg-muted)" }, children: [
-          "Model: ",
-          /* @__PURE__ */ jsx("strong", { style: { color: "var(--hws-fg)" }, children: activeModel || "active" })
-        ] }),
-        /* @__PURE__ */ jsxs("div", { style: { color: "var(--hws-fg-muted)" }, children: [
-          "Persona (SOUL.md):",
-          " ",
-          /* @__PURE__ */ jsx("strong", { style: { color: "var(--hws-fg)" }, children: context?.soul.present ? "Loaded" : backendOnline ? "Not found" : "Offline" })
-        ] }),
-        /* @__PURE__ */ jsxs("div", { style: { color: "var(--hws-fg-muted)" }, children: [
-          "Memories: ",
-          /* @__PURE__ */ jsx("strong", { style: { color: "var(--hws-fg)" }, children: context?.memories.count ?? 0 }),
-          /* @__PURE__ */ jsx("span", { "aria-hidden": "true", children: " · " }),
-          "Dictations: ",
-          /* @__PURE__ */ jsx("strong", { style: { color: "var(--hws-fg)" }, children: dictationCount })
-        ] })
-      ] }),
+      /* @__PURE__ */ jsx(StudioAssistantSettings, { docId, savedTick }),
       /* @__PURE__ */ jsxs("div", { className: "hws-rail-prompt-actions", children: [
         /* @__PURE__ */ jsx(
           "button",
@@ -34116,11 +34617,10 @@ const WritingStudioSurface = ({
       railOpen && /* @__PURE__ */ jsx(
         NoctowlRail,
         {
+          docId: state.docId,
+          savedTick: state.savedTick,
           outline: state.outline,
-          dictationCount: state.dictationCount,
           pendingApprovals: state.pendingApprovals,
-          context: state.context,
-          backendOnline: state.backendOnline,
           onResolveApproval: state.handleResolveApproval,
           onSelectHeading: (item) => setFocusHeading({ id: item.id, text: item.text, seq: Date.now() }),
           onRunPrompt: handleRunBackgroundPrompt,
@@ -34185,7 +34685,7 @@ const WritingStudioSurface = ({
   ] });
 };
 
-const studioCss = "/* Hermes Writing Studio — native desktop tokens + AIP/0.1 editorial typography */\n\n.hws-root {\n  --hws-bg: var(--dt-background, var(--ui-bg-chrome, #0d0d0e));\n  --hws-editor-bg: var(--dt-card, var(--ui-bg-editor, #161618));\n  --hws-sidebar-bg: var(--dt-sidebar-bg, var(--ui-bg-sidebar, #101012));\n  --hws-elevated: var(--ui-bg-elevated, #1c1d21);\n  --hws-fg: var(--dt-foreground, var(--ui-text-primary, #f4f4f5));\n  --hws-fg-muted: var(--dt-secondary-foreground, var(--ui-text-secondary, #cbd5e1));\n  --hws-fg-subtle: var(--dt-muted-foreground, var(--ui-text-tertiary, #94a3b8));\n  --hws-border: var(--dt-border, var(--ui-stroke-secondary, rgba(148, 163, 184, 0.22)));\n  --hws-border-strong: var(--dt-ring, var(--ui-stroke-primary, rgba(148, 163, 184, 0.36)));\n  --hws-hover: var(--ui-control-hover-background, rgba(148, 163, 184, 0.14));\n  --hws-active: var(--ui-control-active-background, rgba(99, 102, 241, 0.2));\n  --hws-primary: var(--dt-primary-solid, var(--dt-primary, #4f46e5));\n  --hws-primary-fg: var(--dt-primary-solid-foreground, var(--dt-primary-foreground, #ffffff));\n  --hws-danger: var(--dt-destructive, #cf2d56);\n  --hws-font-sans: var(--dt-font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif);\n  --hws-font-mono: var(--dt-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);\n  --hws-font-serif: \"Crimson Pro\", \"Iowan Old Style\", \"Palatino Linotype\", Georgia, serif;\n  --hws-aip-bg: rgba(99, 102, 241, 0.14);\n  --hws-aip-border: #6366f1;\n  --hws-aip-pill-bg: rgba(99, 102, 241, 0.22);\n  --hws-aip-pill-fg: #818cf8;\n  --hws-reframed-border: #10b981;\n  --hws-pasted-bg: rgba(245, 158, 11, 0.14);\n  --hws-pasted-border: #d97706;\n  --hws-pasted-pill-bg: rgba(245, 158, 11, 0.22);\n  --hws-pasted-pill-fg: #f59e0b;\n\n  container-type: inline-size;\n  container-name: hws;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  width: 100%;\n  background: var(--hws-bg);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-sans);\n  overflow: hidden;\n}\n\n.hws-root :where(button, a, input, select, textarea, summary):focus-visible {\n  outline: 2px solid var(--hws-border-strong);\n  outline-offset: 2px;\n}\n\n.hws-visually-hidden:where(:not(:focus-within, :active)) {\n  position: absolute !important;\n  clip-path: inset(50%) !important;\n  overflow: hidden !important;\n  width: 1px !important;\n  height: 1px !important;\n  margin: -1px !important;\n  padding: 0 !important;\n  border: 0 !important;\n  white-space: nowrap !important;\n}\n\n/* Header */\n.hws-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: nowrap;\n  gap: 0.5rem;\n  padding: 0.45rem 0.85rem;\n  border-bottom: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  flex-shrink: 0;\n  overflow: hidden;\n}\n\n.hws-header-left {\n  display: flex;\n  align-items: center;\n  gap: 0.4rem;\n  min-width: 0;\n  flex: 1;\n  overflow: hidden;\n}\n\n.hws-doc-select {\n  min-width: 0;\n  max-width: 13rem;\n  flex: 0 1 13rem;\n  min-block-size: 30px;\n  padding: 0.25rem 0.5rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.78rem;\n  text-overflow: ellipsis;\n}\n\n.hws-header-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: nowrap;\n  gap: 0.35rem;\n  flex-shrink: 0;\n}\n\n.hws-stat-pill {\n  font-family: var(--hws-font-mono);\n  font-size: 0.72rem;\n  padding: 0.2rem 0.5rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-muted);\n  background: var(--hws-editor-bg);\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n\n.hws-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.35rem;\n  min-inline-size: 30px;\n  min-block-size: 30px;\n  padding: 0.25rem 0.6rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.76rem;\n  font-weight: 500;\n  white-space: nowrap;\n  flex-shrink: 0;\n  cursor: pointer;\n}\n\n.hws-btn-icon {\n  padding: 0.25rem;\n  width: 30px;\n}\n\n.hws-btn-primary {\n  background: var(--hws-primary);\n  border-color: var(--hws-primary);\n  color: var(--hws-primary-fg);\n}\n\n.hws-btn-danger {\n  border-color: color-mix(in srgb, var(--hws-danger) 55%, transparent);\n  color: var(--hws-danger);\n}\n\n.hws-btn-ghost {\n  background: transparent;\n  border-color: transparent;\n}\n\n.hws-btn[aria-pressed=\"true\"] {\n  background: var(--hws-active);\n  border-color: var(--hws-border-strong);\n}\n\n.hws-btn[aria-disabled=\"true\"] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n@media (hover: hover) {\n  .hws-btn:not([aria-disabled=\"true\"]):hover {\n    background: var(--hws-hover);\n  }\n  .hws-btn-primary:not([aria-disabled=\"true\"]):hover {\n    filter: brightness(1.08);\n    background: var(--hws-primary);\n  }\n}\n\n@container hws (max-width: 660px) {\n  .hws-header {\n    padding: 0.4rem 0.6rem;\n  }\n  .hws-stat-pill {\n    display: none;\n  }\n  .hws-header-actions .hws-btn[aria-label=\"Snapshots\"] .hws-btn-label,\n  .hws-header-actions .hws-btn[aria-label=\"Audit log\"] .hws-btn-label {\n    display: none;\n  }\n  .hws-header-actions .hws-btn[aria-label=\"Snapshots\"],\n  .hws-header-actions .hws-btn[aria-label=\"Audit log\"] {\n    padding: 0.25rem;\n    width: 30px;\n  }\n}\n\n/* Workspace split */\n.hws-body {\n  display: flex;\n  flex: 1;\n  min-height: 0;\n  overflow: hidden;\n}\n\n.hws-main {\n  display: flex;\n  flex-direction: column;\n  flex: 1;\n  min-width: 0;\n  min-height: 0;\n  background: var(--hws-editor-bg);\n}\n\n/* Toolbar */\n.hws-toolbar {\n  display: flex;\n  align-items: center;\n  flex-wrap: nowrap;\n  overflow-x: auto;\n  scrollbar-width: none;\n  gap: 0.25rem;\n  padding: 0.35rem 0.85rem;\n  border-bottom: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  flex-shrink: 0;\n}\n\n.hws-toolbar::-webkit-scrollbar {\n  display: none;\n}\n\n.hws-toolbar-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.2rem;\n  flex-shrink: 0;\n}\n\n.hws-toolbar-sep {\n  width: 1px;\n  height: 18px;\n  border-left: 1px solid var(--hws-border);\n  margin: 0 0.25rem;\n  flex-shrink: 0;\n}\n\n.hws-tool-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.3rem;\n  min-inline-size: 28px;\n  min-block-size: 28px;\n  padding: 0.2rem 0.45rem;\n  border-radius: 5px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--hws-fg-muted);\n  font-size: 0.75rem;\n  font-weight: 500;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.hws-tool-btn[aria-pressed=\"true\"] {\n  background: var(--hws-active);\n  border-color: var(--hws-border-strong);\n  color: var(--hws-fg);\n}\n\n.hws-tool-btn[aria-disabled=\"true\"] {\n  opacity: 0.38;\n  cursor: not-allowed;\n}\n\n.hws-tool-btn--recording[aria-pressed=\"true\"] {\n  background: color-mix(in srgb, var(--hws-danger) 20%, transparent);\n  border-color: var(--hws-danger);\n  color: var(--hws-danger);\n}\n\n@media (hover: hover) {\n  .hws-tool-btn:not([aria-disabled=\"true\"]):hover {\n    background: var(--hws-hover);\n    color: var(--hws-fg);\n  }\n}\n\n@media (pointer: coarse) {\n  .hws-tool-btn,\n  .hws-btn {\n    min-inline-size: 40px;\n    min-block-size: 40px;\n  }\n}\n\n@media (forced-colors: active) {\n  .hws-tool-btn[aria-pressed=\"true\"] {\n    outline: 2px solid Highlight;\n    background: Highlight;\n    color: HighlightText;\n  }\n}\n\n/* Voice bar */\n.hws-voice-strip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.75rem;\n  padding: 0.45rem 1rem;\n  border-bottom: 1px solid var(--hws-border);\n  background: var(--hws-elevated);\n  font-size: 0.78rem;\n  flex-shrink: 0;\n}\n\n.hws-voice-text {\n  display: flex;\n  align-items: center;\n  gap: 0.5rem;\n  min-width: 0;\n  flex: 1;\n}\n\n.hws-voice-dot {\n  width: 8px;\n  height: 8px;\n  border-radius: 9999px;\n  background: var(--hws-danger);\n  flex-shrink: 0;\n}\n\n/* Editorial title & prose canvas */\n.hws-canvas-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 2rem 1.75rem 4rem;\n}\n\n.hws-page-header {\n  max-width: 68ch;\n  margin: 0 auto 1.35rem;\n  padding-bottom: 0.85rem;\n  border-bottom: 1px solid var(--hws-border);\n}\n\n.hws-page-title {\n  width: 100%;\n  border: none;\n  background: transparent;\n  color: var(--hws-fg);\n  font-family: var(--hws-font-serif);\n  font-size: 2rem;\n  font-weight: 700;\n  line-height: 1.2;\n  letter-spacing: -0.015em;\n  padding: 0.15rem 0;\n  outline: none;\n}\n\n.hws-page-title::placeholder {\n  color: var(--hws-fg-subtle);\n  opacity: 0.65;\n}\n\n.hws-page-meta {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.45rem;\n  margin-top: 0.35rem;\n  font-size: 0.75rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-tiptap-wrap .tiptap {\n  max-width: 68ch;\n  margin: 0 auto;\n  min-height: 55vh;\n  outline: none;\n  font-family: var(--hws-font-serif);\n  font-size: 1.16rem;\n  line-height: 1.8;\n  color: var(--hws-fg);\n}\n\n.hws-tiptap-wrap .tiptap p {\n  margin-bottom: 1.2rem;\n}\n\n.hws-tiptap-wrap .tiptap p:only-child:has(> br.ProseMirror-trailingBreak:only-child) {\n  position: relative;\n}\n\n.hws-tiptap-wrap .tiptap p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {\n  content: \"Start writing, or click Dictate to speak your ideas...\";\n  position: absolute;\n  left: 0;\n  top: 0;\n  color: var(--hws-fg-subtle);\n  opacity: 0.65;\n  pointer-events: none;\n}\n\n.hws-tiptap-wrap .tiptap h1 {\n  font-family: var(--hws-font-serif);\n  font-size: 2.05rem;\n  font-weight: 700;\n  line-height: 1.22;\n  margin: 1.5rem 0 0.8rem;\n}\n\n.hws-tiptap-wrap .tiptap h2 {\n  font-family: var(--hws-font-serif);\n  font-size: 1.55rem;\n  font-weight: 600;\n  line-height: 1.3;\n  margin: 1.35rem 0 0.65rem;\n}\n\n.hws-tiptap-wrap .tiptap h3 {\n  font-family: var(--hws-font-serif);\n  font-size: 1.28rem;\n  font-weight: 600;\n  margin: 1.1rem 0 0.5rem;\n}\n\n.hws-tiptap-wrap .tiptap blockquote {\n  border-left: 2px solid var(--hws-border-strong);\n  padding-left: 1rem;\n  font-style: italic;\n  color: var(--hws-fg-muted);\n  margin: 1.2rem 0;\n}\n\n.hws-tiptap-wrap .tiptap ul,\n.hws-tiptap-wrap .tiptap ol {\n  padding-left: 1.5rem;\n  margin-bottom: 1.2rem;\n}\n\n.hws-tiptap-wrap .tiptap code {\n  font-family: var(--hws-font-mono);\n  font-size: 0.88em;\n  padding: 0.1rem 0.35rem;\n  border-radius: 4px;\n  background: var(--hws-hover);\n}\n\n.hws-tiptap-wrap .tiptap pre {\n  font-family: var(--hws-font-mono);\n  font-size: 0.88rem;\n  padding: 0.9rem 1.1rem;\n  border-radius: 8px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  overflow-x: auto;\n  margin: 1.2rem 0;\n}\n\n/* AIP/0.1 non-overridable mark */\n.hws-tiptap-wrap span.aip,\n.hws-tiptap-wrap span[data-ai=\"true\"] {\n  background-color: var(--hws-aip-bg) !important;\n  border-bottom: 1.5px dashed var(--hws-aip-border) !important;\n  border-radius: 3px;\n  padding: 1px 4px;\n  margin: 0 1px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n}\n\n.hws-tiptap-wrap span.aip::after {\n  content: \"AI\";\n  display: inline-block;\n  font-family: var(--hws-font-sans);\n  font-size: 0.6rem;\n  font-weight: 700;\n  color: var(--hws-aip-pill-fg);\n  background: var(--hws-aip-pill-bg);\n  border: 1px solid color-mix(in srgb, var(--hws-aip-border) 45%, transparent);\n  border-radius: 3px;\n  padding: 0 3px;\n  margin-left: 3px;\n  vertical-align: 0.22em;\n  line-height: 1.15;\n  pointer-events: none;\n  user-select: none;\n}\n\n.hws-tiptap-wrap span.aip[data-ai-agent]:hover::before {\n  content: \"AI-origin (\" attr(data-ai-agent) \")\";\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-4px);\n  background: #1e1b4b;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  padding: 3px 7px;\n  border-radius: 4px;\n  white-space: nowrap;\n  pointer-events: none;\n  z-index: 40;\n}\n\n/* Human idea reframed in another voice (still human-attributed) */\n.hws-tiptap-wrap span.aip-reframed,\n.hws-tiptap-wrap span[data-human-reframed=\"true\"] {\n  border-bottom: 1.5px dotted var(--hws-reframed-border) !important;\n  border-radius: 2px;\n  padding: 1px 2px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n}\n\n.hws-tiptap-wrap span.aip-reframed:hover::before,\n.hws-tiptap-wrap span[data-human-reframed=\"true\"]:hover::before {\n  content: \"Human idea (voice reframed)\";\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-4px);\n  background: #064e3b;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  padding: 3px 7px;\n  border-radius: 4px;\n  white-space: nowrap;\n  pointer-events: none;\n  z-index: 40;\n}\n\n/* External copy-pasted text (flagged separately, not human-attributed) */\n.hws-tiptap-wrap span.aip-pasted,\n.hws-tiptap-wrap span[data-pasted=\"true\"] {\n  background-color: var(--hws-pasted-bg) !important;\n  border-bottom: 1.5px dashed var(--hws-pasted-border) !important;\n  border-radius: 3px;\n  padding: 1px 4px;\n  margin: 0 1px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n}\n\n.hws-tiptap-wrap span.aip-pasted::after,\n.hws-tiptap-wrap span[data-pasted=\"true\"]::after {\n  content: \"Pasted\";\n  display: inline-block;\n  font-family: var(--hws-font-sans);\n  font-size: 0.6rem;\n  font-weight: 700;\n  color: var(--hws-pasted-pill-fg);\n  background: var(--hws-pasted-pill-bg);\n  border: 1px solid color-mix(in srgb, var(--hws-pasted-border) 45%, transparent);\n  border-radius: 3px;\n  padding: 0 3px;\n  margin-left: 3px;\n  vertical-align: 0.22em;\n  line-height: 1.15;\n  pointer-events: none;\n  user-select: none;\n}\n\n.hws-tiptap-wrap span.aip-pasted:hover::before,\n.hws-tiptap-wrap span[data-pasted=\"true\"]:hover::before {\n  content: \"Pasted from external source (unverified origin)\";\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-4px);\n  background: #78350f;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  padding: 3px 7px;\n  border-radius: 4px;\n  white-space: nowrap;\n  pointer-events: none;\n  z-index: 40;\n}\n\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > p,\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > blockquote,\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > ul > li,\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > ol > li {\n  border-left: 2px solid #10b981;\n  padding-left: 0.75rem;\n  background-color: rgba(16, 185, 129, 0.06);\n  border-radius: 0 4px 4px 0;\n}\n\n/* Noctowl / Outline Rail */\n.hws-rail {\n  width: 23rem;\n  max-width: 46%;\n  flex-shrink: 0;\n  border-left: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  scrollbar-color: color-mix(in srgb, var(--hws-fg-muted) 34%, transparent) transparent;\n}\n\n.hws-rail-section {\n  padding: 0.85rem 0.9rem;\n  border-bottom: 1px solid var(--hws-border);\n}\n\n.hws-rail-heading {\n  font-size: 0.78rem;\n  font-weight: 600;\n  color: var(--hws-fg);\n  margin-bottom: 0.5rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.hws-rail-prompt-actions {\n  display: flex;\n  flex-direction: column;\n  gap: 0.4rem;\n  margin-top: 0.65rem;\n}\n\n.hws-assistant-blocks {\n  display: flex;\n  flex-direction: column;\n  gap: 0.85rem;\n  margin-top: 0.85rem;\n  padding-top: 0.85rem;\n  border-top: 1px solid var(--hws-border);\n}\n\n.hws-outline-item {\n  display: block;\n  width: 100%;\n  text-align: left;\n  padding-block: 0.28rem;\n  padding-right: 0.35rem;\n  border: none;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--hws-fg-muted);\n  font-size: 0.76rem;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .hws-outline-item:hover {\n    background: var(--hws-hover);\n    color: var(--hws-fg);\n  }\n}\n\n.hws-disclosure-summary {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  font-size: 0.78rem;\n  font-weight: 600;\n  color: var(--hws-fg-muted);\n  cursor: pointer;\n  list-style: none;\n  padding: 0.1rem 0;\n}\n\n.hws-disclosure-summary::-webkit-details-marker {\n  display: none;\n}\n\n.hws-disclosure-summary::before {\n  content: \"+\";\n  font-family: var(--hws-font-mono);\n  margin-right: 0.45rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-disclosure[open] .hws-disclosure-summary::before {\n  content: \"-\";\n}\n\n.hws-field {\n  width: 100%;\n  padding: 0.45rem 0.6rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.78rem;\n  font-family: var(--hws-font-sans);\n}\n\n.hws-card {\n  padding: 0.65rem;\n  border-radius: 8px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  font-size: 0.76rem;\n}\n\n.hws-approval-card {\n  padding: 0.7rem;\n  border-radius: 8px;\n  border: 1px solid rgba(245, 158, 11, 0.45);\n  background: rgba(245, 158, 11, 0.1);\n  font-size: 0.76rem;\n}\n\n/* Native <dialog> */\ndialog.hws-dialog {\n  margin: auto;\n  padding: 0;\n  border: 1px solid var(--hws-border-strong);\n  border-radius: 10px;\n  background: var(--hws-elevated);\n  color: var(--hws-fg);\n  width: min(36rem, calc(100vw - 2rem));\n  max-height: 85vh;\n  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);\n}\n\ndialog.hws-dialog[open] {\n  display: flex;\n  flex-direction: column;\n}\n\ndialog.hws-dialog:modal {\n  overscroll-behavior: contain;\n}\n\ndialog.hws-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.5);\n  overflow: hidden;\n  overscroll-behavior: contain;\n}\n\n.hws-dialog-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0.85rem 1.1rem;\n  border-bottom: 1px solid var(--hws-border);\n}\n\n.hws-dialog-body {\n  padding: 1rem 1.1rem;\n  overflow-y: auto;\n  display: flex;\n  flex-direction: column;\n  gap: 0.75rem;\n}\n\n.hws-dialog-footer {\n  display: flex;\n  justify-content: flex-end;\n  gap: 0.5rem;\n  padding: 0.75rem 1.1rem;\n  border-top: 1px solid var(--hws-border);\n}\n\n/* Responsive narrow container */\n@container hws (max-width: 780px) {\n  .hws-body {\n    flex-direction: column;\n  }\n  .hws-rail {\n    width: 100%;\n    max-width: none;\n    max-height: min(42vh, 26rem);\n    border-left: none;\n    border-top: 1px solid var(--hws-border);\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .hws-btn,\n  .hws-tool-btn,\n  .hws-tiptap-wrap span.aip {\n    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .hws-root *,\n  .hws-root *::before,\n  .hws-root *::after {\n    animation-duration: 0.01ms !important;\n    transition-duration: 0.01ms !important;\n  }\n}\n\n/* --- Inline AI zones (pastel highlights) & floating assistant panel --- */\n\n.hws-root {\n  --hws-zone-0-bg: rgba(110, 231, 183, 0.3);\n  --hws-zone-0-border: #34d399;\n  --hws-zone-1-bg: rgba(196, 181, 253, 0.32);\n  --hws-zone-1-border: #a78bfa;\n  --hws-zone-2-bg: rgba(253, 186, 116, 0.3);\n  --hws-zone-2-border: #fb923c;\n  --hws-zone-3-bg: rgba(125, 211, 252, 0.3);\n  --hws-zone-3-border: #38bdf8;\n  --hws-zone-4-bg: rgba(251, 182, 206, 0.32);\n  --hws-zone-4-border: #fb7185;\n  --hws-zone-5-bg: rgba(253, 224, 71, 0.26);\n  --hws-zone-5-border: #facc15;\n}\n\n.hws-main {\n  position: relative;\n}\n\n.hws-tiptap-wrap span.aiz {\n  --zone-bg: var(--hws-zone-0-bg);\n  --zone-border: var(--hws-zone-0-border);\n  background-color: var(--zone-bg) !important;\n  border: none !important;\n  border-bottom: 2px solid var(--zone-border) !important;\n  border-radius: 4px;\n  padding: 1px 5px;\n  margin: 0 1px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n  white-space: pre-wrap;\n  cursor: pointer;\n}\n\n.hws-tiptap-wrap span.aiz[data-zone-color=\"1\"] {\n  --zone-bg: var(--hws-zone-1-bg);\n  --zone-border: var(--hws-zone-1-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"2\"] {\n  --zone-bg: var(--hws-zone-2-bg);\n  --zone-border: var(--hws-zone-2-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"3\"] {\n  --zone-bg: var(--hws-zone-3-bg);\n  --zone-border: var(--hws-zone-3-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"4\"] {\n  --zone-bg: var(--hws-zone-4-bg);\n  --zone-border: var(--hws-zone-4-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"5\"] {\n  --zone-bg: var(--hws-zone-5-bg);\n  --zone-border: var(--hws-zone-5-border);\n}\n\n.hws-tiptap-wrap span.aiz[data-zone-phase=\"pending\"] {\n  border: 1px dashed var(--zone-border) !important;\n  border-radius: 6px;\n  font-style: italic;\n  opacity: 0.95;\n}\n\n.hws-tiptap-wrap span.aiz[data-zone-phase=\"generated\"]::after {\n  content: \"✦ AI\";\n  display: inline-block;\n  font-family: var(--hws-font-sans);\n  font-size: 0.58rem;\n  font-weight: 700;\n  font-style: normal;\n  letter-spacing: 0.01em;\n  color: var(--hws-fg);\n  background: color-mix(in srgb, var(--zone-border) 28%, transparent);\n  border: 1px solid color-mix(in srgb, var(--zone-border) 55%, transparent);\n  border-radius: 3px;\n  padding: 0 3px;\n  margin-left: 4px;\n  vertical-align: 0.24em;\n  line-height: 1.15;\n  pointer-events: none;\n  user-select: none;\n}\n\n.hws-tiptap-wrap span.aiz:hover::before {\n  content: attr(data-zone-instruction);\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-6px);\n  background: #1f2937;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  font-style: normal;\n  font-weight: 500;\n  padding: 3px 8px;\n  border-radius: 5px;\n  white-space: nowrap;\n  max-width: 26rem;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  pointer-events: none;\n  z-index: 45;\n}\n\n/* A zone carries aiProvenance too: let the pastel zone own the highlight/badge */\n.hws-tiptap-wrap span.aip:has(.aiz),\n.hws-tiptap-wrap span[data-ai=\"true\"]:has(.aiz) {\n  background-color: transparent !important;\n  border-bottom: none !important;\n  padding: 0 !important;\n  margin: 0 !important;\n}\n.hws-tiptap-wrap span.aip:has(.aiz)::after {\n  display: none;\n}\n.hws-tiptap-wrap span.aiz .aip,\n.hws-tiptap-wrap span.aiz [data-ai=\"true\"] {\n  background-color: transparent !important;\n  border-bottom: none !important;\n  padding: 0 !important;\n  margin: 0 !important;\n}\n.hws-tiptap-wrap span.aiz .aip::after {\n  display: none;\n}\n\n.hws-fp-section {\n  display: flex;\n  flex-direction: column;\n  gap: 0.5rem;\n}\n\n.hws-fp-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.4rem;\n  font-size: 0.72rem;\n  font-weight: 700;\n  letter-spacing: 0.04em;\n  text-transform: uppercase;\n  color: var(--hws-fg-subtle);\n  padding: 0 0.15rem;\n}\n\n.hws-fp-section-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.35rem;\n}\n\n.hws-fp-count {\n  font-family: var(--hws-font-mono);\n  font-size: 0.66rem;\n  font-weight: 500;\n  padding: 0.05rem 0.38rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-muted);\n  background: var(--hws-editor-bg);\n}\n\n.hws-zone-stack {\n  display: flex;\n  flex-direction: column;\n  gap: 0.7rem;\n}\n\n.hws-zone-card {\n  --zone-bg: var(--hws-zone-0-bg);\n  --zone-border: var(--hws-zone-0-border);\n  border-radius: 11px;\n  border: 1px solid color-mix(in srgb, var(--zone-border) 42%, var(--hws-border));\n  border-left: 3px solid var(--zone-border);\n  background: color-mix(in srgb, var(--zone-bg) 30%, var(--hws-editor-bg));\n  padding: 0.55rem 0.6rem 0.6rem;\n  display: flex;\n  flex-direction: column;\n  gap: 0.45rem;\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\n\n.hws-zone-card[data-zone-color=\"1\"] {\n  --zone-bg: var(--hws-zone-1-bg);\n  --zone-border: var(--hws-zone-1-border);\n}\n.hws-zone-card[data-zone-color=\"2\"] {\n  --zone-bg: var(--hws-zone-2-bg);\n  --zone-border: var(--hws-zone-2-border);\n}\n.hws-zone-card[data-zone-color=\"3\"] {\n  --zone-bg: var(--hws-zone-3-bg);\n  --zone-border: var(--hws-zone-3-border);\n}\n.hws-zone-card[data-zone-color=\"4\"] {\n  --zone-bg: var(--hws-zone-4-bg);\n  --zone-border: var(--hws-zone-4-border);\n}\n.hws-zone-card[data-zone-color=\"5\"] {\n  --zone-bg: var(--hws-zone-5-bg);\n  --zone-border: var(--hws-zone-5-border);\n}\n\n.hws-zone-card.is-focused {\n  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zone-border) 55%, transparent);\n}\n\n.hws-zone-card-head {\n  display: flex;\n  align-items: flex-start;\n  gap: 0.45rem;\n}\n\n.hws-zone-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 20px;\n  height: 20px;\n  border-radius: 6px;\n  font-size: 0.7rem;\n  color: var(--hws-fg);\n  background: color-mix(in srgb, var(--zone-border) 32%, transparent);\n  border: 1px solid color-mix(in srgb, var(--zone-border) 60%, transparent);\n  flex-shrink: 0;\n}\n\n.hws-zone-title {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n\n.hws-zone-instruction {\n  font-size: 0.78rem;\n  font-weight: 600;\n  color: var(--hws-fg);\n  overflow-wrap: anywhere;\n  line-height: 1.3;\n}\n\n.hws-zone-meta {\n  font-size: 0.66rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-zone-state {\n  font-family: var(--hws-font-mono);\n  font-size: 0.62rem;\n  padding: 0.1rem 0.35rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-muted);\n  background: color-mix(in srgb, var(--hws-editor-bg) 70%, transparent);\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n\n.hws-zone-state.is-busy {\n  color: var(--hws-primary-fg);\n  background: var(--hws-primary);\n  border-color: var(--hws-primary);\n}\n\n.hws-zone-placeholder {\n  border-radius: 7px;\n  border: 1px dashed color-mix(in srgb, var(--zone-border) 65%, var(--hws-border));\n  background: color-mix(in srgb, var(--zone-bg) 26%, transparent);\n  padding: 0.4rem 0.5rem;\n  font-size: 0.76rem;\n  color: var(--hws-fg-muted);\n  overflow-wrap: anywhere;\n}\n\n.hws-zone-template-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 0.4rem;\n}\n\n.hws-zone-template-field {\n  display: flex;\n  flex-direction: column;\n  gap: 0.14rem;\n  min-width: 0;\n}\n\n.hws-zone-template-label {\n  font-size: 0.62rem;\n  font-weight: 600;\n  letter-spacing: 0.05em;\n  text-transform: uppercase;\n  color: var(--hws-fg-muted);\n}\n\n.hws-zone-template-select {\n  width: 100%;\n  min-width: 0;\n  box-sizing: border-box;\n  height: 28px;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 86%, transparent);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-sans);\n  font-size: 0.72rem;\n  padding: 0.15rem 0.35rem;\n  outline: none;\n}\n\n.hws-zone-template-select:focus-visible {\n  border-color: var(--hws-border-strong);\n  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hws-primary) 35%, transparent);\n}\n\n.hws-zone-placeholder code {\n  font-family: var(--hws-font-mono);\n  font-size: 0.72rem;\n}\n\n.hws-zone-edit-label {\n  display: block;\n}\n\n.hws-zone-textarea,\n.hws-prompt-response {\n  width: 100%;\n  box-sizing: border-box;\n  resize: none;\n  border-radius: 8px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 88%, transparent);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-serif);\n  font-size: 0.9rem;\n  line-height: 1.5;\n  padding: 0.45rem 0.55rem;\n  outline: none;\n}\n\n.hws-prompt-response {\n  font-family: var(--hws-font-sans);\n  font-size: 0.78rem;\n  line-height: 1.5;\n}\n\n.hws-zone-textarea:focus-visible,\n.hws-prompt-response:focus-visible {\n  border-color: var(--hws-border-strong);\n  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hws-primary) 35%, transparent);\n}\n\n.hws-zone-actions {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.3rem;\n}\n\n.hws-fp-btn {\n  min-inline-size: 0;\n  min-block-size: 26px;\n  padding: 0.16rem 0.5rem;\n  font-size: 0.7rem;\n  border-radius: 6px;\n  gap: 0.28rem;\n}\n\n.hws-fp-btn.hws-fp-glyph {\n  min-inline-size: 26px;\n  min-block-size: 26px;\n  width: 26px;\n  padding: 0.16rem;\n}\n\n.hws-fp-tonal {\n  background: color-mix(in srgb, var(--hws-primary) 18%, var(--hws-editor-bg));\n  border-color: color-mix(in srgb, var(--hws-primary) 45%, var(--hws-border));\n  color: var(--hws-fg);\n}\n\n@media (hover: hover) {\n  .hws-fp-tonal:not([aria-disabled=\"true\"]):hover {\n    background: color-mix(in srgb, var(--hws-primary) 28%, var(--hws-editor-bg));\n    border-color: color-mix(in srgb, var(--hws-primary) 65%, var(--hws-border));\n  }\n}\n\n.hws-fp-mini {\n  min-inline-size: 0;\n  min-block-size: 22px;\n  padding: 0.08rem 0.42rem;\n  font-size: 0.65rem;\n  border-radius: 5px;\n}\n\n.hws-zone-history {\n  list-style: none;\n  display: flex;\n  flex-direction: column;\n  gap: 0.35rem;\n  margin: 0;\n  padding: 0.35rem 0 0;\n  border-top: 1px dashed var(--hws-border);\n}\n\n.hws-history-item {\n  padding: 0.32rem 0.4rem;\n  border-radius: 7px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 72%, transparent);\n  display: flex;\n  flex-direction: column;\n  gap: 0.15rem;\n}\n\n.hws-history-item.is-active {\n  border-color: color-mix(in srgb, var(--zone-border) 65%, var(--hws-border));\n  background: color-mix(in srgb, var(--zone-bg) 22%, var(--hws-editor-bg));\n}\n\n.hws-history-meta {\n  display: flex;\n  align-items: center;\n  gap: 0.35rem;\n  font-size: 0.64rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-history-rev {\n  font-family: var(--hws-font-mono);\n  color: var(--hws-fg-muted);\n}\n\n.hws-history-source {\n  padding: 0 0.3rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  text-transform: capitalize;\n}\n\n.hws-history-source.is-manual {\n  color: #34d399;\n  border-color: rgba(52, 211, 153, 0.45);\n}\n\n.hws-history-current {\n  margin-left: auto;\n  color: var(--zone-border);\n  font-weight: 700;\n}\n\n.hws-history-meta .hws-btn {\n  margin-left: auto;\n}\n\n.hws-history-preview {\n  margin: 0;\n  font-size: 0.7rem;\n  color: var(--hws-fg-muted);\n  line-height: 1.35;\n  overflow-wrap: anywhere;\n}\n\n.hws-fp-error {\n  margin: 0;\n  padding: 0.35rem 0.45rem;\n  border-radius: 6px;\n  border: 1px solid color-mix(in srgb, var(--hws-danger) 50%, transparent);\n  background: color-mix(in srgb, var(--hws-danger) 12%, transparent);\n  color: var(--hws-danger);\n  font-size: 0.7rem;\n  line-height: 1.35;\n  overflow-wrap: anywhere;\n}\n\n.hws-prompt-card {\n  border-radius: 11px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 82%, transparent);\n  padding: 0.55rem 0.6rem 0.6rem;\n  display: flex;\n  flex-direction: column;\n  gap: 0.4rem;\n}\n\n.hws-prompt-card-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  font-size: 0.64rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-prompt-kind {\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n  font-weight: 700;\n  color: var(--hws-fg-muted);\n}\n\n.hws-prompt-request {\n  margin: 0;\n  font-size: 0.72rem;\n  line-height: 1.4;\n  color: var(--hws-fg-muted);\n  overflow-wrap: anywhere;\n  white-space: pre-wrap;\n}\n\n.hws-prompt-running {\n  margin: 0;\n  font-size: 0.72rem;\n  color: var(--hws-fg-muted);\n  display: flex;\n  align-items: center;\n  gap: 0.4rem;\n}\n\n.hws-prompt-running::before {\n  content: \"\";\n  width: 10px;\n  height: 10px;\n  border-radius: 9999px;\n  border: 2px solid color-mix(in srgb, var(--hws-primary) 40%, transparent);\n  border-top-color: var(--hws-primary);\n  animation: hws-spin 0.8s linear infinite;\n  flex-shrink: 0;\n}\n\n@keyframes hws-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.hws-fp-history-disclosure summary {\n  cursor: pointer;\n  font-size: 0.68rem;\n  color: var(--hws-fg-subtle);\n  padding: 0.15rem 0.1rem;\n  list-style: none;\n}\n\n.hws-fp-history-disclosure summary::-webkit-details-marker {\n  display: none;\n}\n\n.hws-fp-history-disclosure summary::before {\n  content: \"+\";\n  font-family: var(--hws-font-mono);\n  margin-right: 0.35rem;\n}\n\n.hws-fp-history-disclosure[open] summary::before {\n  content: \"-\";\n}\n\n.hws-fp-older {\n  display: flex;\n  flex-direction: column;\n  gap: 0.45rem;\n  margin-top: 0.4rem;\n}\n\n.hws-fp-empty {\n  padding: 0.75rem 0.7rem;\n  border-radius: 10px;\n  border: 1px dashed var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 60%, transparent);\n  font-size: 0.72rem;\n  color: var(--hws-fg-muted);\n  line-height: 1.45;\n  display: flex;\n  flex-direction: column;\n  gap: 0.35rem;\n}\n\n.hws-fp-empty p {\n  margin: 0;\n}\n\n.hws-fp-empty code {\n  font-family: var(--hws-font-mono);\n  font-size: 0.7rem;\n  padding: 1px 4px;\n  border-radius: 4px;\n  background: var(--hws-hover);\n  color: var(--hws-fg);\n}\n";
+const studioCss = "/* Hermes Writing Studio — native desktop tokens + AIP/0.1 editorial typography */\n\n.hws-root {\n  --hws-bg: var(--dt-background, var(--ui-bg-chrome, #0d0d0e));\n  --hws-editor-bg: var(--dt-card, var(--ui-bg-editor, #161618));\n  --hws-sidebar-bg: var(--dt-sidebar-bg, var(--ui-bg-sidebar, #101012));\n  --hws-elevated: var(--ui-bg-elevated, #1c1d21);\n  --hws-fg: var(--dt-foreground, var(--ui-text-primary, #f4f4f5));\n  --hws-fg-muted: var(--dt-secondary-foreground, var(--ui-text-secondary, #cbd5e1));\n  --hws-fg-subtle: var(--dt-muted-foreground, var(--ui-text-tertiary, #94a3b8));\n  --hws-border: var(--dt-border, var(--ui-stroke-secondary, rgba(148, 163, 184, 0.22)));\n  --hws-border-strong: var(--dt-ring, var(--ui-stroke-primary, rgba(148, 163, 184, 0.36)));\n  --hws-hover: var(--ui-control-hover-background, rgba(148, 163, 184, 0.14));\n  --hws-active: var(--ui-control-active-background, rgba(99, 102, 241, 0.2));\n  --hws-primary: var(--dt-primary-solid, var(--dt-primary, #4f46e5));\n  --hws-primary-fg: var(--dt-primary-solid-foreground, var(--dt-primary-foreground, #ffffff));\n  --hws-danger: var(--dt-destructive, #cf2d56);\n  --hws-font-sans: var(--dt-font-sans, -apple-system, BlinkMacSystemFont, \"Segoe UI\", sans-serif);\n  --hws-font-mono: var(--dt-font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);\n  --hws-font-serif: \"Crimson Pro\", \"Iowan Old Style\", \"Palatino Linotype\", Georgia, serif;\n  --hws-aip-bg: rgba(99, 102, 241, 0.14);\n  --hws-aip-border: #6366f1;\n  --hws-aip-pill-bg: rgba(99, 102, 241, 0.22);\n  --hws-aip-pill-fg: #818cf8;\n  --hws-reframed-border: #10b981;\n  --hws-pasted-bg: rgba(245, 158, 11, 0.14);\n  --hws-pasted-border: #d97706;\n  --hws-pasted-pill-bg: rgba(245, 158, 11, 0.22);\n  --hws-pasted-pill-fg: #f59e0b;\n\n  container-type: inline-size;\n  container-name: hws;\n  display: flex;\n  flex-direction: column;\n  height: 100%;\n  min-height: 0;\n  width: 100%;\n  background: var(--hws-bg);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-sans);\n  overflow: hidden;\n}\n\n.hws-root :where(button, a, input, select, textarea, summary):focus-visible {\n  outline: 2px solid var(--hws-border-strong);\n  outline-offset: 2px;\n}\n\n.hws-visually-hidden:where(:not(:focus-within, :active)) {\n  position: absolute !important;\n  clip-path: inset(50%) !important;\n  overflow: hidden !important;\n  width: 1px !important;\n  height: 1px !important;\n  margin: -1px !important;\n  padding: 0 !important;\n  border: 0 !important;\n  white-space: nowrap !important;\n}\n\n/* Header */\n.hws-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  flex-wrap: nowrap;\n  gap: 0.5rem;\n  padding: 0.45rem 0.85rem;\n  border-bottom: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  flex-shrink: 0;\n  overflow: hidden;\n}\n\n.hws-header-left {\n  display: flex;\n  align-items: center;\n  gap: 0.4rem;\n  min-width: 0;\n  flex: 1;\n  overflow: hidden;\n}\n\n.hws-doc-select {\n  min-width: 0;\n  max-width: 13rem;\n  flex: 0 1 13rem;\n  min-block-size: 30px;\n  padding: 0.25rem 0.5rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.78rem;\n  text-overflow: ellipsis;\n}\n\n.hws-header-actions {\n  display: flex;\n  align-items: center;\n  flex-wrap: nowrap;\n  gap: 0.35rem;\n  flex-shrink: 0;\n}\n\n.hws-stat-pill {\n  font-family: var(--hws-font-mono);\n  font-size: 0.72rem;\n  padding: 0.2rem 0.5rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-muted);\n  background: var(--hws-editor-bg);\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n\n.hws-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.35rem;\n  min-inline-size: 30px;\n  min-block-size: 30px;\n  padding: 0.25rem 0.6rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.76rem;\n  font-weight: 500;\n  white-space: nowrap;\n  flex-shrink: 0;\n  cursor: pointer;\n}\n\n.hws-btn-icon {\n  padding: 0.25rem;\n  width: 30px;\n}\n\n.hws-btn-primary {\n  background: var(--hws-primary);\n  border-color: var(--hws-primary);\n  color: var(--hws-primary-fg);\n}\n\n.hws-btn-danger {\n  border-color: color-mix(in srgb, var(--hws-danger) 55%, transparent);\n  color: var(--hws-danger);\n}\n\n.hws-btn-ghost {\n  background: transparent;\n  border-color: transparent;\n}\n\n.hws-btn[aria-pressed=\"true\"] {\n  background: var(--hws-active);\n  border-color: var(--hws-border-strong);\n}\n\n.hws-btn[aria-disabled=\"true\"] {\n  opacity: 0.45;\n  cursor: not-allowed;\n}\n\n@media (hover: hover) {\n  .hws-btn:not([aria-disabled=\"true\"]):hover {\n    background: var(--hws-hover);\n  }\n  .hws-btn-primary:not([aria-disabled=\"true\"]):hover {\n    filter: brightness(1.08);\n    background: var(--hws-primary);\n  }\n}\n\n@container hws (max-width: 660px) {\n  .hws-header {\n    padding: 0.4rem 0.6rem;\n  }\n  .hws-stat-pill {\n    display: none;\n  }\n  .hws-header-actions .hws-btn[aria-label=\"Snapshots\"] .hws-btn-label,\n  .hws-header-actions .hws-btn[aria-label=\"Audit log\"] .hws-btn-label {\n    display: none;\n  }\n  .hws-header-actions .hws-btn[aria-label=\"Snapshots\"],\n  .hws-header-actions .hws-btn[aria-label=\"Audit log\"] {\n    padding: 0.25rem;\n    width: 30px;\n  }\n}\n\n/* Workspace split */\n.hws-body {\n  display: flex;\n  flex: 1;\n  min-height: 0;\n  overflow: hidden;\n}\n\n.hws-main {\n  display: flex;\n  flex-direction: column;\n  flex: 1;\n  min-width: 0;\n  min-height: 0;\n  background: var(--hws-editor-bg);\n}\n\n/* Toolbar */\n.hws-toolbar {\n  display: flex;\n  align-items: center;\n  flex-wrap: nowrap;\n  overflow-x: auto;\n  scrollbar-width: none;\n  gap: 0.25rem;\n  padding: 0.35rem 0.85rem;\n  border-bottom: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  flex-shrink: 0;\n}\n\n.hws-toolbar::-webkit-scrollbar {\n  display: none;\n}\n\n.hws-toolbar-group {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.2rem;\n  flex-shrink: 0;\n}\n\n.hws-toolbar-sep {\n  width: 1px;\n  height: 18px;\n  border-left: 1px solid var(--hws-border);\n  margin: 0 0.25rem;\n  flex-shrink: 0;\n}\n\n.hws-tool-btn {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  gap: 0.3rem;\n  min-inline-size: 28px;\n  min-block-size: 28px;\n  padding: 0.2rem 0.45rem;\n  border-radius: 5px;\n  border: 1px solid transparent;\n  background: transparent;\n  color: var(--hws-fg-muted);\n  font-size: 0.75rem;\n  font-weight: 500;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n.hws-tool-btn[aria-pressed=\"true\"] {\n  background: var(--hws-active);\n  border-color: var(--hws-border-strong);\n  color: var(--hws-fg);\n}\n\n.hws-tool-btn[aria-disabled=\"true\"] {\n  opacity: 0.38;\n  cursor: not-allowed;\n}\n\n.hws-tool-btn--recording[aria-pressed=\"true\"] {\n  background: color-mix(in srgb, var(--hws-danger) 20%, transparent);\n  border-color: var(--hws-danger);\n  color: var(--hws-danger);\n}\n\n@media (hover: hover) {\n  .hws-tool-btn:not([aria-disabled=\"true\"]):hover {\n    background: var(--hws-hover);\n    color: var(--hws-fg);\n  }\n}\n\n@media (pointer: coarse) {\n  .hws-tool-btn,\n  .hws-btn {\n    min-inline-size: 40px;\n    min-block-size: 40px;\n  }\n}\n\n@media (forced-colors: active) {\n  .hws-tool-btn[aria-pressed=\"true\"] {\n    outline: 2px solid Highlight;\n    background: Highlight;\n    color: HighlightText;\n  }\n}\n\n/* Voice bar */\n.hws-voice-strip {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.75rem;\n  padding: 0.45rem 1rem;\n  border-bottom: 1px solid var(--hws-border);\n  background: var(--hws-elevated);\n  font-size: 0.78rem;\n  flex-shrink: 0;\n}\n\n.hws-voice-text {\n  display: flex;\n  align-items: center;\n  gap: 0.5rem;\n  min-width: 0;\n  flex: 1;\n}\n\n.hws-voice-dot {\n  width: 8px;\n  height: 8px;\n  border-radius: 9999px;\n  background: var(--hws-danger);\n  flex-shrink: 0;\n}\n\n/* Editorial title & prose canvas */\n.hws-canvas-scroll {\n  flex: 1;\n  min-height: 0;\n  overflow-y: auto;\n  padding: 2rem 1.75rem 4rem;\n}\n\n.hws-page-header {\n  max-width: 68ch;\n  margin: 0 auto 1.35rem;\n  padding-bottom: 0.85rem;\n  border-bottom: 1px solid var(--hws-border);\n}\n\n.hws-page-title {\n  width: 100%;\n  border: none;\n  background: transparent;\n  color: var(--hws-fg);\n  font-family: var(--hws-font-serif);\n  font-size: 2rem;\n  font-weight: 700;\n  line-height: 1.2;\n  letter-spacing: -0.015em;\n  padding: 0.15rem 0;\n  outline: none;\n}\n\n.hws-page-title::placeholder {\n  color: var(--hws-fg-subtle);\n  opacity: 0.65;\n}\n\n.hws-page-meta {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.45rem;\n  margin-top: 0.35rem;\n  font-size: 0.75rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-tiptap-wrap .tiptap {\n  max-width: 68ch;\n  margin: 0 auto;\n  min-height: 55vh;\n  outline: none;\n  font-family: var(--hws-font-serif);\n  font-size: 1.16rem;\n  line-height: 1.8;\n  color: var(--hws-fg);\n}\n\n.hws-tiptap-wrap .tiptap p {\n  margin-bottom: 1.2rem;\n}\n\n.hws-tiptap-wrap .tiptap p:only-child:has(> br.ProseMirror-trailingBreak:only-child) {\n  position: relative;\n}\n\n.hws-tiptap-wrap .tiptap p:only-child:has(> br.ProseMirror-trailingBreak:only-child)::before {\n  content: \"Start writing, or click Dictate to speak your ideas...\";\n  position: absolute;\n  left: 0;\n  top: 0;\n  color: var(--hws-fg-subtle);\n  opacity: 0.65;\n  pointer-events: none;\n}\n\n.hws-tiptap-wrap .tiptap h1 {\n  font-family: var(--hws-font-serif);\n  font-size: 2.05rem;\n  font-weight: 700;\n  line-height: 1.22;\n  margin: 1.5rem 0 0.8rem;\n}\n\n.hws-tiptap-wrap .tiptap h2 {\n  font-family: var(--hws-font-serif);\n  font-size: 1.55rem;\n  font-weight: 600;\n  line-height: 1.3;\n  margin: 1.35rem 0 0.65rem;\n}\n\n.hws-tiptap-wrap .tiptap h3 {\n  font-family: var(--hws-font-serif);\n  font-size: 1.28rem;\n  font-weight: 600;\n  margin: 1.1rem 0 0.5rem;\n}\n\n.hws-tiptap-wrap .tiptap blockquote {\n  border-left: 2px solid var(--hws-border-strong);\n  padding-left: 1rem;\n  font-style: italic;\n  color: var(--hws-fg-muted);\n  margin: 1.2rem 0;\n}\n\n.hws-tiptap-wrap .tiptap ul,\n.hws-tiptap-wrap .tiptap ol {\n  padding-left: 1.5rem;\n  margin-bottom: 1.2rem;\n}\n\n.hws-tiptap-wrap .tiptap code {\n  font-family: var(--hws-font-mono);\n  font-size: 0.88em;\n  padding: 0.1rem 0.35rem;\n  border-radius: 4px;\n  background: var(--hws-hover);\n}\n\n.hws-tiptap-wrap .tiptap pre {\n  font-family: var(--hws-font-mono);\n  font-size: 0.88rem;\n  padding: 0.9rem 1.1rem;\n  border-radius: 8px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  overflow-x: auto;\n  margin: 1.2rem 0;\n}\n\n/* AIP/0.1 non-overridable mark */\n.hws-tiptap-wrap span.aip,\n.hws-tiptap-wrap span[data-ai=\"true\"] {\n  background-color: var(--hws-aip-bg) !important;\n  border-bottom: 1.5px dashed var(--hws-aip-border) !important;\n  border-radius: 3px;\n  padding: 1px 4px;\n  margin: 0 1px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n}\n\n.hws-tiptap-wrap span.aip::after {\n  content: \"AI\";\n  display: inline-block;\n  font-family: var(--hws-font-sans);\n  font-size: 0.6rem;\n  font-weight: 700;\n  color: var(--hws-aip-pill-fg);\n  background: var(--hws-aip-pill-bg);\n  border: 1px solid color-mix(in srgb, var(--hws-aip-border) 45%, transparent);\n  border-radius: 3px;\n  padding: 0 3px;\n  margin-left: 3px;\n  vertical-align: 0.22em;\n  line-height: 1.15;\n  pointer-events: none;\n  user-select: none;\n}\n\n.hws-tiptap-wrap span.aip[data-ai-agent]:hover::before {\n  content: \"AI-origin (\" attr(data-ai-agent) \")\";\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-4px);\n  background: #1e1b4b;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  padding: 3px 7px;\n  border-radius: 4px;\n  white-space: nowrap;\n  pointer-events: none;\n  z-index: 40;\n}\n\n/* Human idea reframed in another voice (still human-attributed) */\n.hws-tiptap-wrap span.aip-reframed,\n.hws-tiptap-wrap span[data-human-reframed=\"true\"] {\n  border-bottom: 1.5px dotted var(--hws-reframed-border) !important;\n  border-radius: 2px;\n  padding: 1px 2px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n}\n\n.hws-tiptap-wrap span.aip-reframed:hover::before,\n.hws-tiptap-wrap span[data-human-reframed=\"true\"]:hover::before {\n  content: \"Human idea (voice reframed)\";\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-4px);\n  background: #064e3b;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  padding: 3px 7px;\n  border-radius: 4px;\n  white-space: nowrap;\n  pointer-events: none;\n  z-index: 40;\n}\n\n/* External copy-pasted text (flagged separately, not human-attributed) */\n.hws-tiptap-wrap span.aip-pasted,\n.hws-tiptap-wrap span[data-pasted=\"true\"] {\n  background-color: var(--hws-pasted-bg) !important;\n  border-bottom: 1.5px dashed var(--hws-pasted-border) !important;\n  border-radius: 3px;\n  padding: 1px 4px;\n  margin: 0 1px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n}\n\n.hws-tiptap-wrap span.aip-pasted::after,\n.hws-tiptap-wrap span[data-pasted=\"true\"]::after {\n  content: \"Pasted\";\n  display: inline-block;\n  font-family: var(--hws-font-sans);\n  font-size: 0.6rem;\n  font-weight: 700;\n  color: var(--hws-pasted-pill-fg);\n  background: var(--hws-pasted-pill-bg);\n  border: 1px solid color-mix(in srgb, var(--hws-pasted-border) 45%, transparent);\n  border-radius: 3px;\n  padding: 0 3px;\n  margin-left: 3px;\n  vertical-align: 0.22em;\n  line-height: 1.15;\n  pointer-events: none;\n  user-select: none;\n}\n\n.hws-tiptap-wrap span.aip-pasted:hover::before,\n.hws-tiptap-wrap span[data-pasted=\"true\"]:hover::before {\n  content: \"Pasted from external source (unverified origin)\";\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-4px);\n  background: #78350f;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  padding: 3px 7px;\n  border-radius: 4px;\n  white-space: nowrap;\n  pointer-events: none;\n  z-index: 40;\n}\n\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > p,\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > blockquote,\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > ul > li,\n.hws-canvas-scroll[data-provenance-lens=\"true\"] .tiptap > ol > li {\n  border-left: 2px solid #10b981;\n  padding-left: 0.75rem;\n  background-color: rgba(16, 185, 129, 0.06);\n  border-radius: 0 4px 4px 0;\n}\n\n/* Noctowl / Outline Rail */\n.hws-rail {\n  width: 23rem;\n  max-width: 46%;\n  flex-shrink: 0;\n  border-left: 1px solid var(--hws-border);\n  background: var(--hws-sidebar-bg);\n  display: flex;\n  flex-direction: column;\n  min-height: 0;\n  overflow-y: auto;\n  scrollbar-width: thin;\n  scrollbar-color: color-mix(in srgb, var(--hws-fg-muted) 34%, transparent) transparent;\n}\n\n.hws-rail-section {\n  padding: 0.85rem 0.9rem;\n  border-bottom: 1px solid var(--hws-border);\n}\n\n.hws-rail-heading {\n  font-size: 0.78rem;\n  font-weight: 600;\n  color: var(--hws-fg);\n  margin-bottom: 0.5rem;\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n}\n\n.hws-rail-prompt-actions {\n  display: flex;\n  flex-direction: column;\n  gap: 0.4rem;\n  margin-top: 0.65rem;\n}\n\n/* Studio Assistant form (route, template, special memory file) */\n.hws-assistant-form {\n  display: flex;\n  flex-direction: column;\n  gap: 0.6rem;\n  margin-top: 0.15rem;\n}\n\n.hws-assistant-grid {\n  display: flex;\n  flex-direction: column;\n  gap: 0.35rem;\n}\n\n.hws-assistant-field {\n  display: grid;\n  grid-template-columns: 4.6rem minmax(0, 1fr);\n  align-items: center;\n  gap: 0.45rem;\n}\n\n.hws-assistant-label {\n  font-size: 0.7rem;\n  font-weight: 600;\n  color: var(--hws-fg-muted);\n  letter-spacing: 0.01em;\n}\n\n.hws-assistant-select {\n  min-width: 0;\n  width: 100%;\n  height: 28px;\n  padding: 0 0.4rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.72rem;\n  font-family: var(--hws-font-sans);\n  text-overflow: ellipsis;\n}\n\n.hws-assistant-block {\n  border-top: 1px solid var(--hws-border);\n  padding-top: 0.55rem;\n  display: flex;\n  flex-direction: column;\n  gap: 0.35rem;\n}\n\n.hws-assistant-block-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.4rem;\n}\n\n.hws-assistant-link {\n  border: none;\n  background: transparent;\n  padding: 0;\n  color: var(--hws-primary);\n  font-size: 0.69rem;\n  font-weight: 600;\n  cursor: pointer;\n}\n\n.hws-assistant-link:hover {\n  text-decoration: underline;\n}\n\n.hws-assistant-link[disabled] {\n  opacity: 0.55;\n  cursor: default;\n}\n\n.hws-template-summary {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.35rem;\n  font-size: 0.71rem;\n  color: var(--hws-fg-muted);\n}\n\n.hws-template-core {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.25rem;\n  padding: 0.14rem 0.42rem;\n  border-radius: 9999px;\n  border: 1px solid color-mix(in srgb, var(--hws-primary) 55%, transparent);\n  background: color-mix(in srgb, var(--hws-primary) 16%, transparent);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-mono);\n  font-size: 0.67rem;\n  font-weight: 600;\n}\n\n.hws-template-skills {\n  font-size: 0.68rem;\n  color: var(--hws-fg-subtle);\n  overflow: hidden;\n  text-overflow: ellipsis;\n}\n\n.hws-assistant-memory-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.55rem;\n}\n\n.hws-memory-card {\n  padding: 0.45rem 0.55rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  display: flex;\n  flex-direction: column;\n  gap: 0.28rem;\n}\n\n.hws-memory-meta {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.4rem;\n}\n\n.hws-memory-file {\n  font-family: var(--hws-font-mono);\n  font-size: 0.66rem;\n  color: var(--hws-fg-muted);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.hws-memory-pill {\n  flex-shrink: 0;\n  font-family: var(--hws-font-mono);\n  font-size: 0.6rem;\n  padding: 0.08rem 0.35rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-subtle);\n}\n\n.hws-memory-preview {\n  margin: 0;\n  font-size: 0.69rem;\n  line-height: 1.35;\n  color: var(--hws-fg-muted);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.hws-memory-mode {\n  font-size: 0.62rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-assistant-status {\n  margin: 0;\n  font-size: 0.68rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-assistant-status.is-error {\n  color: var(--hws-danger);\n}\n\n.hws-template-dialog-body {\n  gap: 0.55rem;\n  overflow: hidden;\n  min-height: 0;\n}\n\n.hws-template-help {\n  margin: 0;\n  font-size: 0.73rem;\n  line-height: 1.4;\n  color: var(--hws-fg-muted);\n}\n\n.hws-template-search {\n  width: 100%;\n  height: 30px;\n  padding: 0 0.55rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.74rem;\n}\n\n.hws-template-selection {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.5rem;\n  font-size: 0.7rem;\n  color: var(--hws-fg-muted);\n}\n\n.hws-skill-list {\n  display: flex;\n  flex-direction: column;\n  gap: 0.3rem;\n  max-height: 46vh;\n  overflow-y: auto;\n  padding-right: 0.15rem;\n}\n\n.hws-skill-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) auto;\n  align-items: center;\n  gap: 0.25rem 0.5rem;\n  padding: 0.4rem 0.5rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n}\n\n.hws-skill-row.is-selected {\n  border-color: color-mix(in srgb, var(--hws-primary) 50%, var(--hws-border));\n}\n\n.hws-skill-check {\n  display: flex;\n  align-items: center;\n  gap: 0.45rem;\n  min-width: 0;\n  cursor: pointer;\n}\n\n.hws-skill-name {\n  font-size: 0.75rem;\n  font-weight: 600;\n  color: var(--hws-fg);\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n}\n\n.hws-skill-badge {\n  font-family: var(--hws-font-mono);\n  font-size: 0.58rem;\n  padding: 0.05rem 0.3rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-subtle);\n}\n\n.hws-skill-core {\n  border: 1px solid var(--hws-border);\n  background: transparent;\n  color: var(--hws-fg-subtle);\n  border-radius: 9999px;\n  padding: 0.12rem 0.45rem;\n  font-size: 0.62rem;\n  cursor: pointer;\n  white-space: nowrap;\n}\n\n.hws-skill-core.is-core {\n  border-color: color-mix(in srgb, var(--hws-primary) 60%, transparent);\n  background: color-mix(in srgb, var(--hws-primary) 20%, transparent);\n  color: var(--hws-fg);\n  font-weight: 600;\n}\n\n.hws-skill-desc {\n  grid-column: 1 / -1;\n  margin: 0;\n  font-size: 0.67rem;\n  line-height: 1.35;\n  color: var(--hws-fg-subtle);\n  display: -webkit-box;\n  -webkit-line-clamp: 2;\n  -webkit-box-orient: vertical;\n  overflow: hidden;\n}\n\n.hws-memory-dialog-body {\n  gap: 0.55rem;\n}\n\n.hws-memory-textarea {\n  width: 100%;\n  min-height: 220px;\n  resize: vertical;\n  padding: 0.55rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-mono);\n  font-size: 0.7rem;\n  line-height: 1.45;\n}\n\n.hws-assistant-blocks {\n  display: flex;\n  flex-direction: column;\n  gap: 0.85rem;\n  margin-top: 0.85rem;\n  padding-top: 0.85rem;\n  border-top: 1px solid var(--hws-border);\n}\n\n.hws-outline-item {\n  display: block;\n  width: 100%;\n  text-align: left;\n  padding-block: 0.28rem;\n  padding-right: 0.35rem;\n  border: none;\n  border-radius: 5px;\n  background: transparent;\n  color: var(--hws-fg-muted);\n  font-size: 0.76rem;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  white-space: nowrap;\n  cursor: pointer;\n}\n\n@media (hover: hover) {\n  .hws-outline-item:hover {\n    background: var(--hws-hover);\n    color: var(--hws-fg);\n  }\n}\n\n.hws-disclosure-summary {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  font-size: 0.78rem;\n  font-weight: 600;\n  color: var(--hws-fg-muted);\n  cursor: pointer;\n  list-style: none;\n  padding: 0.1rem 0;\n}\n\n.hws-disclosure-summary::-webkit-details-marker {\n  display: none;\n}\n\n.hws-disclosure-summary::before {\n  content: \"+\";\n  font-family: var(--hws-font-mono);\n  margin-right: 0.45rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-disclosure[open] .hws-disclosure-summary::before {\n  content: \"-\";\n}\n\n.hws-field {\n  width: 100%;\n  padding: 0.45rem 0.6rem;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  color: var(--hws-fg);\n  font-size: 0.78rem;\n  font-family: var(--hws-font-sans);\n}\n\n.hws-card {\n  padding: 0.65rem;\n  border-radius: 8px;\n  border: 1px solid var(--hws-border);\n  background: var(--hws-editor-bg);\n  font-size: 0.76rem;\n}\n\n.hws-approval-card {\n  padding: 0.7rem;\n  border-radius: 8px;\n  border: 1px solid rgba(245, 158, 11, 0.45);\n  background: rgba(245, 158, 11, 0.1);\n  font-size: 0.76rem;\n}\n\n/* Native <dialog> */\ndialog.hws-dialog {\n  margin: auto;\n  padding: 0;\n  border: 1px solid var(--hws-border-strong);\n  border-radius: 10px;\n  background: var(--hws-elevated);\n  color: var(--hws-fg);\n  width: min(36rem, calc(100vw - 2rem));\n  max-height: 85vh;\n  box-shadow: 0 18px 42px rgba(0, 0, 0, 0.35);\n}\n\ndialog.hws-dialog[open] {\n  display: flex;\n  flex-direction: column;\n}\n\ndialog.hws-dialog:modal {\n  overscroll-behavior: contain;\n}\n\ndialog.hws-dialog::backdrop {\n  background: rgba(0, 0, 0, 0.5);\n  overflow: hidden;\n  overscroll-behavior: contain;\n}\n\n.hws-dialog-header {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  padding: 0.85rem 1.1rem;\n  border-bottom: 1px solid var(--hws-border);\n}\n\n.hws-dialog-body {\n  padding: 1rem 1.1rem;\n  overflow-y: auto;\n  display: flex;\n  flex-direction: column;\n  gap: 0.75rem;\n}\n\n.hws-dialog-footer {\n  display: flex;\n  justify-content: flex-end;\n  gap: 0.5rem;\n  padding: 0.75rem 1.1rem;\n  border-top: 1px solid var(--hws-border);\n}\n\n/* Responsive narrow container */\n@container hws (max-width: 780px) {\n  .hws-body {\n    flex-direction: column;\n  }\n  .hws-rail {\n    width: 100%;\n    max-width: none;\n    max-height: min(42vh, 26rem);\n    border-left: none;\n    border-top: 1px solid var(--hws-border);\n  }\n}\n\n@media (prefers-reduced-motion: no-preference) {\n  .hws-btn,\n  .hws-tool-btn,\n  .hws-tiptap-wrap span.aip {\n    transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;\n  }\n}\n\n@media (prefers-reduced-motion: reduce) {\n  .hws-root *,\n  .hws-root *::before,\n  .hws-root *::after {\n    animation-duration: 0.01ms !important;\n    transition-duration: 0.01ms !important;\n  }\n}\n\n/* --- Inline AI zones (pastel highlights) & floating assistant panel --- */\n\n.hws-root {\n  --hws-zone-0-bg: rgba(110, 231, 183, 0.3);\n  --hws-zone-0-border: #34d399;\n  --hws-zone-1-bg: rgba(196, 181, 253, 0.32);\n  --hws-zone-1-border: #a78bfa;\n  --hws-zone-2-bg: rgba(253, 186, 116, 0.3);\n  --hws-zone-2-border: #fb923c;\n  --hws-zone-3-bg: rgba(125, 211, 252, 0.3);\n  --hws-zone-3-border: #38bdf8;\n  --hws-zone-4-bg: rgba(251, 182, 206, 0.32);\n  --hws-zone-4-border: #fb7185;\n  --hws-zone-5-bg: rgba(253, 224, 71, 0.26);\n  --hws-zone-5-border: #facc15;\n}\n\n.hws-main {\n  position: relative;\n}\n\n.hws-tiptap-wrap span.aiz {\n  --zone-bg: var(--hws-zone-0-bg);\n  --zone-border: var(--hws-zone-0-border);\n  background-color: var(--zone-bg) !important;\n  border: none !important;\n  border-bottom: 2px solid var(--zone-border) !important;\n  border-radius: 4px;\n  padding: 1px 5px;\n  margin: 0 1px;\n  position: relative;\n  box-decoration-break: clone;\n  -webkit-box-decoration-break: clone;\n  white-space: pre-wrap;\n  cursor: pointer;\n}\n\n.hws-tiptap-wrap span.aiz[data-zone-color=\"1\"] {\n  --zone-bg: var(--hws-zone-1-bg);\n  --zone-border: var(--hws-zone-1-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"2\"] {\n  --zone-bg: var(--hws-zone-2-bg);\n  --zone-border: var(--hws-zone-2-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"3\"] {\n  --zone-bg: var(--hws-zone-3-bg);\n  --zone-border: var(--hws-zone-3-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"4\"] {\n  --zone-bg: var(--hws-zone-4-bg);\n  --zone-border: var(--hws-zone-4-border);\n}\n.hws-tiptap-wrap span.aiz[data-zone-color=\"5\"] {\n  --zone-bg: var(--hws-zone-5-bg);\n  --zone-border: var(--hws-zone-5-border);\n}\n\n.hws-tiptap-wrap span.aiz[data-zone-phase=\"pending\"] {\n  border: 1px dashed var(--zone-border) !important;\n  border-radius: 6px;\n  font-style: italic;\n  opacity: 0.95;\n}\n\n.hws-tiptap-wrap span.aiz[data-zone-phase=\"generated\"]::after {\n  content: \"✦ AI\";\n  display: inline-block;\n  font-family: var(--hws-font-sans);\n  font-size: 0.58rem;\n  font-weight: 700;\n  font-style: normal;\n  letter-spacing: 0.01em;\n  color: var(--hws-fg);\n  background: color-mix(in srgb, var(--zone-border) 28%, transparent);\n  border: 1px solid color-mix(in srgb, var(--zone-border) 55%, transparent);\n  border-radius: 3px;\n  padding: 0 3px;\n  margin-left: 4px;\n  vertical-align: 0.24em;\n  line-height: 1.15;\n  pointer-events: none;\n  user-select: none;\n}\n\n.hws-tiptap-wrap span.aiz:hover::before {\n  content: attr(data-zone-instruction);\n  position: absolute;\n  bottom: 100%;\n  left: 0;\n  transform: translateY(-6px);\n  background: #1f2937;\n  color: #ffffff;\n  font-family: var(--hws-font-sans);\n  font-size: 0.7rem;\n  font-style: normal;\n  font-weight: 500;\n  padding: 3px 8px;\n  border-radius: 5px;\n  white-space: nowrap;\n  max-width: 26rem;\n  overflow: hidden;\n  text-overflow: ellipsis;\n  pointer-events: none;\n  z-index: 45;\n}\n\n/* A zone carries aiProvenance too: let the pastel zone own the highlight/badge */\n.hws-tiptap-wrap span.aip:has(.aiz),\n.hws-tiptap-wrap span[data-ai=\"true\"]:has(.aiz) {\n  background-color: transparent !important;\n  border-bottom: none !important;\n  padding: 0 !important;\n  margin: 0 !important;\n}\n.hws-tiptap-wrap span.aip:has(.aiz)::after {\n  display: none;\n}\n.hws-tiptap-wrap span.aiz .aip,\n.hws-tiptap-wrap span.aiz [data-ai=\"true\"] {\n  background-color: transparent !important;\n  border-bottom: none !important;\n  padding: 0 !important;\n  margin: 0 !important;\n}\n.hws-tiptap-wrap span.aiz .aip::after {\n  display: none;\n}\n\n.hws-fp-section {\n  display: flex;\n  flex-direction: column;\n  gap: 0.5rem;\n}\n\n.hws-fp-section-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  gap: 0.4rem;\n  font-size: 0.72rem;\n  font-weight: 700;\n  letter-spacing: 0.04em;\n  text-transform: uppercase;\n  color: var(--hws-fg-subtle);\n  padding: 0 0.15rem;\n}\n\n.hws-fp-section-actions {\n  display: inline-flex;\n  align-items: center;\n  gap: 0.35rem;\n}\n\n.hws-fp-count {\n  font-family: var(--hws-font-mono);\n  font-size: 0.66rem;\n  font-weight: 500;\n  padding: 0.05rem 0.38rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-muted);\n  background: var(--hws-editor-bg);\n}\n\n.hws-zone-stack {\n  display: flex;\n  flex-direction: column;\n  gap: 0.7rem;\n}\n\n.hws-zone-card {\n  --zone-bg: var(--hws-zone-0-bg);\n  --zone-border: var(--hws-zone-0-border);\n  border-radius: 11px;\n  border: 1px solid color-mix(in srgb, var(--zone-border) 42%, var(--hws-border));\n  border-left: 3px solid var(--zone-border);\n  background: color-mix(in srgb, var(--zone-bg) 30%, var(--hws-editor-bg));\n  padding: 0.55rem 0.6rem 0.6rem;\n  display: flex;\n  flex-direction: column;\n  gap: 0.45rem;\n  transition: border-color 120ms ease, box-shadow 120ms ease;\n}\n\n.hws-zone-card[data-zone-color=\"1\"] {\n  --zone-bg: var(--hws-zone-1-bg);\n  --zone-border: var(--hws-zone-1-border);\n}\n.hws-zone-card[data-zone-color=\"2\"] {\n  --zone-bg: var(--hws-zone-2-bg);\n  --zone-border: var(--hws-zone-2-border);\n}\n.hws-zone-card[data-zone-color=\"3\"] {\n  --zone-bg: var(--hws-zone-3-bg);\n  --zone-border: var(--hws-zone-3-border);\n}\n.hws-zone-card[data-zone-color=\"4\"] {\n  --zone-bg: var(--hws-zone-4-bg);\n  --zone-border: var(--hws-zone-4-border);\n}\n.hws-zone-card[data-zone-color=\"5\"] {\n  --zone-bg: var(--hws-zone-5-bg);\n  --zone-border: var(--hws-zone-5-border);\n}\n\n.hws-zone-card.is-focused {\n  box-shadow: 0 0 0 2px color-mix(in srgb, var(--zone-border) 55%, transparent);\n}\n\n.hws-zone-card-head {\n  display: flex;\n  align-items: flex-start;\n  gap: 0.45rem;\n}\n\n.hws-zone-chip {\n  display: inline-flex;\n  align-items: center;\n  justify-content: center;\n  width: 20px;\n  height: 20px;\n  border-radius: 6px;\n  font-size: 0.7rem;\n  color: var(--hws-fg);\n  background: color-mix(in srgb, var(--zone-border) 32%, transparent);\n  border: 1px solid color-mix(in srgb, var(--zone-border) 60%, transparent);\n  flex-shrink: 0;\n}\n\n.hws-zone-title {\n  flex: 1;\n  min-width: 0;\n  display: flex;\n  flex-direction: column;\n  gap: 1px;\n}\n\n.hws-zone-instruction {\n  font-size: 0.78rem;\n  font-weight: 600;\n  color: var(--hws-fg);\n  overflow-wrap: anywhere;\n  line-height: 1.3;\n}\n\n.hws-zone-meta {\n  font-size: 0.66rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-zone-state {\n  font-family: var(--hws-font-mono);\n  font-size: 0.62rem;\n  padding: 0.1rem 0.35rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  color: var(--hws-fg-muted);\n  background: color-mix(in srgb, var(--hws-editor-bg) 70%, transparent);\n  white-space: nowrap;\n  flex-shrink: 0;\n}\n\n.hws-zone-state.is-busy {\n  color: var(--hws-primary-fg);\n  background: var(--hws-primary);\n  border-color: var(--hws-primary);\n}\n\n.hws-zone-placeholder {\n  border-radius: 7px;\n  border: 1px dashed color-mix(in srgb, var(--zone-border) 65%, var(--hws-border));\n  background: color-mix(in srgb, var(--zone-bg) 26%, transparent);\n  padding: 0.4rem 0.5rem;\n  font-size: 0.76rem;\n  color: var(--hws-fg-muted);\n  overflow-wrap: anywhere;\n}\n\n.hws-zone-template-row {\n  display: grid;\n  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);\n  gap: 0.4rem;\n}\n\n.hws-zone-template-field {\n  display: flex;\n  flex-direction: column;\n  gap: 0.14rem;\n  min-width: 0;\n}\n\n.hws-zone-template-label {\n  font-size: 0.62rem;\n  font-weight: 600;\n  letter-spacing: 0.05em;\n  text-transform: uppercase;\n  color: var(--hws-fg-muted);\n}\n\n.hws-zone-template-select {\n  width: 100%;\n  min-width: 0;\n  box-sizing: border-box;\n  height: 28px;\n  border-radius: 6px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 86%, transparent);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-sans);\n  font-size: 0.72rem;\n  padding: 0.15rem 0.35rem;\n  outline: none;\n}\n\n.hws-zone-template-select:focus-visible {\n  border-color: var(--hws-border-strong);\n  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hws-primary) 35%, transparent);\n}\n\n.hws-zone-placeholder code {\n  font-family: var(--hws-font-mono);\n  font-size: 0.72rem;\n}\n\n.hws-zone-edit-label {\n  display: block;\n}\n\n.hws-zone-textarea,\n.hws-prompt-response {\n  width: 100%;\n  box-sizing: border-box;\n  resize: none;\n  border-radius: 8px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 88%, transparent);\n  color: var(--hws-fg);\n  font-family: var(--hws-font-serif);\n  font-size: 0.9rem;\n  line-height: 1.5;\n  padding: 0.45rem 0.55rem;\n  outline: none;\n}\n\n.hws-prompt-response {\n  font-family: var(--hws-font-sans);\n  font-size: 0.78rem;\n  line-height: 1.5;\n}\n\n.hws-zone-textarea:focus-visible,\n.hws-prompt-response:focus-visible {\n  border-color: var(--hws-border-strong);\n  box-shadow: 0 0 0 2px color-mix(in srgb, var(--hws-primary) 35%, transparent);\n}\n\n.hws-zone-actions {\n  display: flex;\n  flex-wrap: wrap;\n  align-items: center;\n  gap: 0.3rem;\n}\n\n.hws-fp-btn {\n  min-inline-size: 0;\n  min-block-size: 26px;\n  padding: 0.16rem 0.5rem;\n  font-size: 0.7rem;\n  border-radius: 6px;\n  gap: 0.28rem;\n}\n\n.hws-fp-btn.hws-fp-glyph {\n  min-inline-size: 26px;\n  min-block-size: 26px;\n  width: 26px;\n  padding: 0.16rem;\n}\n\n.hws-fp-tonal {\n  background: color-mix(in srgb, var(--hws-primary) 18%, var(--hws-editor-bg));\n  border-color: color-mix(in srgb, var(--hws-primary) 45%, var(--hws-border));\n  color: var(--hws-fg);\n}\n\n@media (hover: hover) {\n  .hws-fp-tonal:not([aria-disabled=\"true\"]):hover {\n    background: color-mix(in srgb, var(--hws-primary) 28%, var(--hws-editor-bg));\n    border-color: color-mix(in srgb, var(--hws-primary) 65%, var(--hws-border));\n  }\n}\n\n.hws-fp-mini {\n  min-inline-size: 0;\n  min-block-size: 22px;\n  padding: 0.08rem 0.42rem;\n  font-size: 0.65rem;\n  border-radius: 5px;\n}\n\n.hws-zone-history {\n  list-style: none;\n  display: flex;\n  flex-direction: column;\n  gap: 0.35rem;\n  margin: 0;\n  padding: 0.35rem 0 0;\n  border-top: 1px dashed var(--hws-border);\n}\n\n.hws-history-item {\n  padding: 0.32rem 0.4rem;\n  border-radius: 7px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 72%, transparent);\n  display: flex;\n  flex-direction: column;\n  gap: 0.15rem;\n}\n\n.hws-history-item.is-active {\n  border-color: color-mix(in srgb, var(--zone-border) 65%, var(--hws-border));\n  background: color-mix(in srgb, var(--zone-bg) 22%, var(--hws-editor-bg));\n}\n\n.hws-history-meta {\n  display: flex;\n  align-items: center;\n  gap: 0.35rem;\n  font-size: 0.64rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-history-rev {\n  font-family: var(--hws-font-mono);\n  color: var(--hws-fg-muted);\n}\n\n.hws-history-source {\n  padding: 0 0.3rem;\n  border-radius: 9999px;\n  border: 1px solid var(--hws-border);\n  text-transform: capitalize;\n}\n\n.hws-history-source.is-manual {\n  color: #34d399;\n  border-color: rgba(52, 211, 153, 0.45);\n}\n\n.hws-history-current {\n  margin-left: auto;\n  color: var(--zone-border);\n  font-weight: 700;\n}\n\n.hws-history-meta .hws-btn {\n  margin-left: auto;\n}\n\n.hws-history-preview {\n  margin: 0;\n  font-size: 0.7rem;\n  color: var(--hws-fg-muted);\n  line-height: 1.35;\n  overflow-wrap: anywhere;\n}\n\n.hws-fp-error {\n  margin: 0;\n  padding: 0.35rem 0.45rem;\n  border-radius: 6px;\n  border: 1px solid color-mix(in srgb, var(--hws-danger) 50%, transparent);\n  background: color-mix(in srgb, var(--hws-danger) 12%, transparent);\n  color: var(--hws-danger);\n  font-size: 0.7rem;\n  line-height: 1.35;\n  overflow-wrap: anywhere;\n}\n\n.hws-prompt-card {\n  border-radius: 11px;\n  border: 1px solid var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 82%, transparent);\n  padding: 0.55rem 0.6rem 0.6rem;\n  display: flex;\n  flex-direction: column;\n  gap: 0.4rem;\n}\n\n.hws-prompt-card-head {\n  display: flex;\n  align-items: center;\n  justify-content: space-between;\n  font-size: 0.64rem;\n  color: var(--hws-fg-subtle);\n}\n\n.hws-prompt-kind {\n  text-transform: uppercase;\n  letter-spacing: 0.05em;\n  font-weight: 700;\n  color: var(--hws-fg-muted);\n}\n\n.hws-prompt-request {\n  margin: 0;\n  font-size: 0.72rem;\n  line-height: 1.4;\n  color: var(--hws-fg-muted);\n  overflow-wrap: anywhere;\n  white-space: pre-wrap;\n}\n\n.hws-prompt-running {\n  margin: 0;\n  font-size: 0.72rem;\n  color: var(--hws-fg-muted);\n  display: flex;\n  align-items: center;\n  gap: 0.4rem;\n}\n\n.hws-prompt-running::before {\n  content: \"\";\n  width: 10px;\n  height: 10px;\n  border-radius: 9999px;\n  border: 2px solid color-mix(in srgb, var(--hws-primary) 40%, transparent);\n  border-top-color: var(--hws-primary);\n  animation: hws-spin 0.8s linear infinite;\n  flex-shrink: 0;\n}\n\n@keyframes hws-spin {\n  to {\n    transform: rotate(360deg);\n  }\n}\n\n.hws-fp-history-disclosure summary {\n  cursor: pointer;\n  font-size: 0.68rem;\n  color: var(--hws-fg-subtle);\n  padding: 0.15rem 0.1rem;\n  list-style: none;\n}\n\n.hws-fp-history-disclosure summary::-webkit-details-marker {\n  display: none;\n}\n\n.hws-fp-history-disclosure summary::before {\n  content: \"+\";\n  font-family: var(--hws-font-mono);\n  margin-right: 0.35rem;\n}\n\n.hws-fp-history-disclosure[open] summary::before {\n  content: \"-\";\n}\n\n.hws-fp-older {\n  display: flex;\n  flex-direction: column;\n  gap: 0.45rem;\n  margin-top: 0.4rem;\n}\n\n.hws-fp-empty {\n  padding: 0.75rem 0.7rem;\n  border-radius: 10px;\n  border: 1px dashed var(--hws-border);\n  background: color-mix(in srgb, var(--hws-editor-bg) 60%, transparent);\n  font-size: 0.72rem;\n  color: var(--hws-fg-muted);\n  line-height: 1.45;\n  display: flex;\n  flex-direction: column;\n  gap: 0.35rem;\n}\n\n.hws-fp-empty p {\n  margin: 0;\n}\n\n.hws-fp-empty code {\n  font-family: var(--hws-font-mono);\n  font-size: 0.7rem;\n  padding: 1px 4px;\n  border-radius: 4px;\n  background: var(--hws-hover);\n  color: var(--hws-fg);\n}\n";
 
 const STYLE_ELEMENT_ID = "hermes-writing-studio-styles";
 const SPLIT_PANE_ID = "writing-studio:canvas";

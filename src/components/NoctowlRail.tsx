@@ -1,18 +1,18 @@
 import type React from 'react';
 import { host, useValue } from '@hermes/plugin-sdk';
-import type { HermesContextPayload, PendingApproval, PromptRun } from '../api/studio-api.ts';
+import type { PendingApproval, PromptRun } from '../api/studio-api.ts';
 import type { OutlineItem } from '../shared/blocks.ts';
 import type { ZoneTemplates } from '../shared/zoneTemplates.ts';
 import type { ZoneItem } from '../hooks/useZones.ts';
 import { ShieldIcon, WandIcon } from './Icons.tsx';
 import { StudioAssistantContent } from './StudioAssistant.tsx';
+import { StudioAssistantSettings } from './StudioAssistantSettings.tsx';
 
 interface NoctowlRailProps {
+  docId: string;
+  savedTick: number;
   outline: OutlineItem[];
-  dictationCount: number;
   pendingApprovals: PendingApproval[];
-  context: HermesContextPayload | null;
-  backendOnline: boolean;
   onResolveApproval: (approvalId: string, status: 'approved' | 'rejected') => Promise<unknown>;
   onSelectHeading: (item: OutlineItem) => void;
   onRunPrompt: (prompt: string, kind?: string) => void;
@@ -34,11 +34,10 @@ interface NoctowlRailProps {
 }
 
 export const NoctowlRail: React.FC<NoctowlRailProps> = ({
+  docId,
+  savedTick,
   outline,
-  dictationCount,
   pendingApprovals,
-  context,
-  backendOnline,
   onResolveApproval,
   onSelectHeading,
   onRunPrompt,
@@ -59,7 +58,6 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
   onInsertPrompt,
 }) => {
   const activeProfile = useValue(host.state.profile);
-  const activeModel = useValue(host.state.model);
 
   return (
     <aside aria-label="Agent workspace" className="hws-rail">
@@ -111,22 +109,7 @@ export const NoctowlRail: React.FC<NoctowlRailProps> = ({
           </span>
         </div>
 
-        <div className="hws-card" style={{ display: 'flex', flexDirection: 'column', gap: '0.35rem' }}>
-          <div style={{ color: 'var(--hws-fg-muted)' }}>
-            Model: <strong style={{ color: 'var(--hws-fg)' }}>{activeModel || 'active'}</strong>
-          </div>
-          <div style={{ color: 'var(--hws-fg-muted)' }}>
-            Persona (SOUL.md):{' '}
-            <strong style={{ color: 'var(--hws-fg)' }}>
-              {context?.soul.present ? 'Loaded' : backendOnline ? 'Not found' : 'Offline'}
-            </strong>
-          </div>
-          <div style={{ color: 'var(--hws-fg-muted)' }}>
-            Memories: <strong style={{ color: 'var(--hws-fg)' }}>{context?.memories.count ?? 0}</strong>
-            <span aria-hidden="true"> &middot; </span>
-            Dictations: <strong style={{ color: 'var(--hws-fg)' }}>{dictationCount}</strong>
-          </div>
-        </div>
+        <StudioAssistantSettings docId={docId} savedTick={savedTick} />
 
         <div className="hws-rail-prompt-actions">
           <button

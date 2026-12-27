@@ -330,11 +330,10 @@ export const WritingStudioSurface: React.FC<WritingStudioSurfaceProps> = ({
 
         {railOpen && (
           <NoctowlRail
+            docId={state.docId}
+            savedTick={state.savedTick}
             outline={state.outline}
-            dictationCount={state.dictationCount}
             pendingApprovals={state.pendingApprovals}
-            context={state.context}
-            backendOnline={state.backendOnline}
             onResolveApproval={state.handleResolveApproval}
             onSelectHeading={(item) =>
               setFocusHeading({ id: item.id, text: item.text, seq: Date.now() })

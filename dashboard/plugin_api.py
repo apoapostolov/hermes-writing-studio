@@ -63,6 +63,7 @@ with _LOAD_LOCK:
     _authority_mod = _load_sibling("authority")
     _exporter_mod = _load_sibling("exporter")
     _zone_mod = _load_sibling("zone_engine")
+    _assistant_mod = _load_sibling("assistant_config")
 
 StudioStorage = _storage_mod.StudioStorage
 DocumentAuthority = _authority_mod.DocumentAuthority
@@ -123,13 +124,25 @@ def _broadcast_event(event: dict[str, Any]) -> None:
         loop.create_task(_send())
 
 
-def _llm_complete(messages: list[dict[str, Any]], *, max_tokens: Optional[int] = None, timeout: float = 180.0) -> str:
+def _llm_complete(
+    messages: list[dict[str, Any]],
+    *,
+    max_tokens: Optional[int] = None,
+    timeout: float = 180.0,
+    provider: Optional[str] = None,
+    model: Optional[str] = None,
+    thinking: Optional[str] = None,
+) -> str:
     """Run a background completion through Hermes' host-owned plugin LLM service.
 
     Never creates or touches a chat session: uses ``ctx.llm.complete`` bound to
     the active model/auth when the plugin context is present in this process,
     falling back to the host facade if the dashboard backend runs standalone.
+    Selected provider/model overrides are passed to the host LLM facade; if the
+    plugin's host trust policy does not allow overrides we fall back to the
+    active route instead of failing the generation.
     """
+    _ = thinking
     ctx = None
     getter = getattr(_storage_mod, "plugin_context", None)
     if callable(getter):
@@ -144,7 +157,18 @@ def _llm_complete(messages: list[dict[str, Any]], *, max_tokens: Optional[int] =
             raise RuntimeError(
                 "Background prompts need the Hermes plugin LLM service (run inside Hermes)."
             ) from exc
-    res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout)
+    overrides: dict[str, Any] = {}
+    if provider:
+        overrides["provider"] = provider
+    if model:
+        overrides["model"] = model
+    try:
+        res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout, **overrides)
+    except Exception as exc:
+        trust_error = exc.__class__.__name__ == "PluginLlmTrustError" or "cannot override" in str(exc).lower()
+        if not overrides or not trust_error:
+            raise
+        res = llm.complete(messages, max_tokens=max_tokens, timeout=timeout)
     text = getattr(res, "text", None)
     if text is None and isinstance(res, dict):
         text = res.get("text")
@@ -228,6 +252,18 @@ class FocusBody(BaseModel):
     mode: str = "pane"
     selectionText: str = ""
     activeProfile: str = ""
+
+
+class AssistantUpdateBody(BaseModel):
+    provider: Optional[str] = None
+    model: Optional[str] = None
+    thinking: Optional[str] = None
+    templateSkills: Optional[list[str]] = None
+    coreSkill: Optional[str] = None
+
+
+class AssistantMemoryBody(BaseModel):
+    content: str = ""
 
 
 class ZoneGenerateBody(BaseModel):
@@ -412,6 +448,10 @@ def update_document(doc_id: str, payload: UpdateDocumentBody):
         int(prov.get("laundering_min_chars", 24)),
     )
     zones = _zone_mod.sync_document_zones(storage, doc_id, res["docNode"])
+    try:
+        _assistant_mod.refresh_memory(storage, doc_id, res["docNode"], res["docRow"]["title"], only_if_auto=True)
+    except Exception:
+        pass
     _broadcast_event({"type": "doc_updated", "docId": doc_id})
     return {
         "document": {
@@ -436,8 +476,76 @@ def delete_document(doc_id: str):
     deleted = storage.delete_document(doc_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Document {doc_id!r} not found")
+    _assistant_mod.delete_memory_file(doc_id)
     storage.append_audit_log("doc.delete", "user", doc_id, "allowed", {"docId": doc_id})
     return {"ok": True, "id": doc_id}
+
+
+# --- Studio Assistant settings (route, template skills, special memory file) ---
+
+@router.get("/skills")
+def get_skills():
+    return {"skills": _assistant_mod.list_skills()}
+
+
+@router.get("/documents/{doc_id}/assistant")
+def get_document_assistant(doc_id: str):
+    storage, authority, _ = _runtime()
+    row, doc_node = authority.get_or_create_document(doc_id)
+    return {
+        "assistant": _assistant_mod.load_assistant(storage, doc_id, doc_node, row["title"])
+    }
+
+
+@router.put("/documents/{doc_id}/assistant")
+def update_document_assistant(doc_id: str, payload: AssistantUpdateBody):
+    storage, authority, _ = _runtime()
+    row, doc_node = authority.get_or_create_document(doc_id)
+    patch = payload.model_dump(exclude_unset=True)
+    assistant = _assistant_mod.update_assistant(storage, doc_id, doc_node, row["title"], patch)
+    storage.append_audit_log(
+        "doc.assistant.update",
+        "user",
+        doc_id,
+        "allowed",
+        {
+            "provider": assistant.get("provider", ""),
+            "model": assistant.get("model", ""),
+            "thinking": assistant.get("thinking", ""),
+            "skills": assistant.get("templateSkills", []),
+            "coreSkill": assistant.get("coreSkill", ""),
+        },
+    )
+    _broadcast_event({"type": "assistant_updated", "docId": doc_id})
+    return {"ok": True, "assistant": assistant}
+
+
+@router.put("/documents/{doc_id}/assistant/memory")
+def update_assistant_memory(doc_id: str, payload: AssistantMemoryBody):
+    storage, authority, _ = _runtime()
+    authority.get_or_create_document(doc_id)
+    assistant = _assistant_mod.set_memory_content(storage, doc_id, payload.content)
+    storage.append_audit_log(
+        "doc.assistant.memory.edit", "user", doc_id, "allowed", {"chars": len(payload.content or "")}
+    )
+    _broadcast_event({"type": "assistant_updated", "docId": doc_id})
+    return {"ok": True, "assistant": assistant}
+
+
+@router.post("/documents/{doc_id}/assistant/memory/refresh")
+def refresh_assistant_memory(doc_id: str):
+    storage, authority, _ = _runtime()
+    row, doc_node = authority.get_or_create_document(doc_id)
+    assistant = _assistant_mod.refresh_memory(storage, doc_id, doc_node, row["title"])
+    storage.append_audit_log(
+        "doc.assistant.memory.refresh",
+        "user",
+        doc_id,
+        "allowed",
+        {"generatedCount": assistant.get("memory", {}).get("generatedCount", 0)},
+    )
+    _broadcast_event({"type": "assistant_updated", "docId": doc_id})
+    return {"ok": True, "assistant": assistant}
 
 
 @router.post("/documents/{doc_id}/dictation")
@@ -733,6 +841,7 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         style_tpl = _zone_mod.find_zone_template(templates, "styles", style_id)
         if style_tpl is None:
             raise HTTPException(status_code=400, detail=f"Unknown style template {style_id!r}")
+    assistant = _assistant_mod.prompt_context(storage, doc_id, doc_node, title)
     messages = _zone_mod.build_zone_messages(
         title=title,
         doc_text=doc_text,
@@ -741,10 +850,18 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
         previous_text=(payload.previousText or "").strip() or None,
         size_instruction=size_tpl["instruction"] if size_tpl else None,
         style_instruction=style_tpl["instruction"] if style_tpl else None,
+        assistant_context=assistant.get("promptContext") or None,
     )
     max_tokens = int(size_tpl.get("maxTokens") or 700) if size_tpl else 700
     try:
-        raw = _llm_complete(messages, max_tokens=max_tokens, timeout=180.0)
+        raw = _llm_complete(
+            messages,
+            max_tokens=max_tokens,
+            timeout=180.0,
+            provider=assistant.get("provider") or None,
+            model=assistant.get("model") or None,
+            thinking=assistant.get("thinking") or None,
+        )
     except Exception as exc:
         raise HTTPException(status_code=503, detail=f"Background zone generation failed: {exc}") from exc
     text = _zone_mod.clean_zone_text(raw)
@@ -778,6 +895,11 @@ def generate_zone(doc_id: str, zone_id: str, payload: ZoneGenerateBody):
             "chars": len(text),
         },
     )
+    try:
+        _assistant_mod.refresh_memory(storage, doc_id, doc_node, title, only_if_auto=True)
+        _broadcast_event({"type": "assistant_updated", "docId": doc_id})
+    except Exception:
+        pass
     _broadcast_event({"type": "zone_updated", "docId": doc_id, "zoneId": zone_id})
     return {"ok": True, "zone": zone, "generation": _find_generation(zone)}
 
@@ -904,11 +1026,28 @@ def run_background_prompt(payload: PromptBody):
     run = storage.create_prompt_run(
         doc_id, kind, prompt, context={"title": title, "zoneCount": (zone_payload or {}).get("zoneCount", 0)}
     )
+    assistant = (
+        _assistant_mod.prompt_context(storage, doc_id, authority.get_or_create_document(doc_id, title)[1], title)
+        if doc_id
+        else {}
+    )
     messages = _zone_mod.build_prompt_messages(
-        title=title, doc_text=doc_text, prompt=prompt, kind=kind, zone_payload=zone_payload
+        title=title,
+        doc_text=doc_text,
+        prompt=prompt,
+        kind=kind,
+        zone_payload=zone_payload,
+        assistant_context=assistant.get("promptContext") or None,
     )
     try:
-        raw = _llm_complete(messages, max_tokens=1400, timeout=180.0)
+        raw = _llm_complete(
+            messages,
+            max_tokens=1400,
+            timeout=180.0,
+            provider=assistant.get("provider") or None,
+            model=assistant.get("model") or None,
+            thinking=assistant.get("thinking") or None,
+        )
     except Exception as exc:
         err = f"Background prompt failed: {exc}"
         storage.fail_prompt_run(run["id"], err)

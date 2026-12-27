@@ -17,7 +17,7 @@ Use the `writing_studio_*` tools whenever the user is collaborating with you alo
 ## Ground Rules
 
 1. **Read and edit directly with `writing_studio_*` tools — stay fast:**
-   - Call `writing_studio_get_active` or `writing_studio_read` to inspect the active document, exact block IDs (`blk_...`), selected text, and human dictations (if plugin tools are deferred, run `tool_search("writing_studio")` first).
+   - Call `writing_studio_get_active` or `writing_studio_read` to inspect the active document, exact block IDs (`blk_...`), and selected text (if plugin tools are deferred, run `tool_search("writing_studio")` first).
    - **Trust the `writing_studio_*` tool responses.** Do **not** inspect plugin source code, `studio.db`, or backend files with `terminal`/`read_file`/`execute_code`, do **not** run `computer_use`/screenshots, and do **not** create extra skills via `skill_manage` — just read, edit, and reply.
 2. **Respect human ideas, reframing, & three-tier provenance (`AIP/0.1`):**
    - You **can** polish, rewrite, or reframe user-typed or dictated blocks using `writing_studio_replace` (user blocks are not immutable). Pass `edits: [{ target_block_id, text }, ...]` to update multiple blocks in one call instead of calling `writing_studio_replace` repeatedly.
@@ -27,5 +27,6 @@ Use the `writing_studio_*` tools whenever the user is collaborating with you alo
      - Copy-pasted external text is flagged separately (`pastedProvenance`) and excluded from human attribution.
    - Replacements over 800 characters automatically queue for user approval in the studio header/rail.
 3. **Maintain editorial continuity:**
-   - Documents and dictations are stored per active profile by default (and can be shared across profiles when the `shared_profiles` plugin setting is turned on for those profiles).
+   - Documents are stored per active profile by default (and can be shared across profiles when the `shared_profiles` plugin setting is turned on for those profiles).
    - While Writing Studio is focused, the active agent automatically receives `<writing_studio_live_context>` on each turn.
+   - Studio Assistant templates (assigned skills with one core soul, default `linkedin`) and the special document memory file are applied automatically to inline zone generations and background prompts; the memory file is maintained from generated posts under `writing-studio/memories/`.

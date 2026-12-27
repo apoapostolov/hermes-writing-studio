@@ -92,12 +92,50 @@ export interface PromptRun {
   completedAt?: string | null;
 }
 
+export interface StudioAssistantMemory {
+  path: string;
+  filename: string;
+  relativePath: string;
+  content: string;
+  preview: string;
+  updatedAt: string;
+  auto: boolean;
+  generatedCount: number;
+}
+
+export interface StudioAssistantConfig {
+  docId: string;
+  provider: string;
+  model: string;
+  thinking: string;
+  templateSkills: string[];
+  coreSkill: string;
+  memory: StudioAssistantMemory;
+  updatedAt: string;
+  thinkingLevels?: Array<{ id: string; label: string }>;
+}
+
+export interface StudioSkillOption {
+  name: string;
+  description: string;
+  category?: string;
+  source?: 'installed' | 'bundled' | string;
+  path?: string;
+}
+
+export interface StudioAssistantPatch {
+  provider?: string;
+  model?: string;
+  thinking?: string;
+  templateSkills?: string[];
+  coreSkill?: string;
+}
+
 export interface DocumentPayload {
   document: StudioDocument;
   stats: ProvenanceStats;
   outline: OutlineItem[];
   pendingApprovals: PendingApproval[];
-  dictationCount: number;
   zones?: ZoneRecord[];
 }
 
@@ -353,6 +391,30 @@ export const fetchZoneTemplates = () =>
   studioRest<{ sizes: Array<{ id: string; label: string; instruction: string; maxTokens?: number }>; styles: Array<{ id: string; label: string; instruction: string; maxTokens?: number }>; warnings?: string[] }>(
     '/zone-templates'
   );
+
+export const fetchAssistant = (docId: string) =>
+  studioRest<{ assistant: StudioAssistantConfig }>(`${docPath(docId)}/assistant`);
+
+export const updateAssistant = (docId: string, patch: StudioAssistantPatch) =>
+  studioRest<{ ok: boolean; assistant: StudioAssistantConfig }>(`${docPath(docId)}/assistant`, {
+    method: 'PUT',
+    body: patch,
+  });
+
+export const fetchSkills = () =>
+  studioRest<{ skills: StudioSkillOption[] }>('/skills');
+
+export const updateAssistantMemory = (docId: string, content: string) =>
+  studioRest<{ ok: boolean; assistant: StudioAssistantConfig }>(`${docPath(docId)}/assistant/memory`, {
+    method: 'PUT',
+    body: { content },
+  });
+
+export const refreshAssistantMemory = (docId: string) =>
+  studioRest<{ ok: boolean; assistant: StudioAssistantConfig }>(`${docPath(docId)}/assistant/memory/refresh`, {
+    method: 'POST',
+    body: {},
+  });
 
 export const runBackgroundPrompt = (docId: string | null, prompt: string, kind = 'general') =>
   studioRest<{ ok: boolean; run: PromptRun }>('/prompts', {

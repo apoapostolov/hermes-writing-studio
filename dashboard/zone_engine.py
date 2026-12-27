@@ -378,8 +378,13 @@ def build_zone_messages(
     previous_text: Optional[str] = None,
     size_instruction: Optional[str] = None,
     style_instruction: Optional[str] = None,
+    assistant_context: Optional[str] = None,
 ) -> list[dict[str, str]]:
-    """Prompt for one inline zone: uses the whole document plus its containing paragraph."""
+    """Prompt for one inline zone: uses the whole document plus its containing paragraph.
+
+    ``assistant_context`` carries the document template skills (including its core
+    soul skill) and the document's special memory file derived from generated posts.
+    """
     clean_instruction = (instruction or "").strip()[:MAX_INSTRUCTION_CHARS]
     clean_size = (size_instruction or "").strip()
     clean_style = (style_instruction or "").strip()
@@ -394,12 +399,22 @@ def build_zone_messages(
         "if a SIZE CONSTRAINT or STYLE CONSTRAINT is given below, obey it strictly even when "
         "it asks for multiple paragraphs or a long passage (separate paragraphs with blank lines)."
     )
+    if (assistant_context or "").strip():
+        system += (
+            " The draft has a Studio Assistant template: follow its core soul skill and additional "
+            "template skills, and use its document memory file for continuity with generated posts."
+        )
     parts: list[str] = [
         f"DOCUMENT TITLE:\n{title.strip() or 'Untitled Draft'}",
         f"WHOLE DOCUMENT (context):\n{_clip(doc_text, MAX_DOC_CONTEXT_CHARS) or '(empty document)'}",
         f"CONTAINING PARAGRAPH (the zone sits inline here):\n{_clip(paragraph_text, MAX_PARAGRAPH_CONTEXT_CHARS) or '(empty paragraph)'}",
         f"ZONE INSTRUCTION (replace this zone):\n{{{clean_instruction}}}",
     ]
+    if (assistant_context or "").strip():
+        parts.append(
+            "ASSISTANT TEMPLATE & MEMORY (apply this document's core soul, template skills, and memory):\n"
+            + _clip(assistant_context or "", 14000)
+        )
     if clean_size:
         parts.append(f"SIZE CONSTRAINT (apply to this replacement):\n{clean_size}")
     if clean_style:
@@ -463,6 +478,7 @@ def build_prompt_messages(
     prompt: str,
     kind: str = "general",
     zone_payload: Optional[dict[str, Any]] = None,
+    assistant_context: Optional[str] = None,
 ) -> list[dict[str, str]]:
     """Prompt for a background editorial request shown in the assistant sidebar."""
     system = (
@@ -480,10 +496,20 @@ def build_prompt_messages(
         "comment on how they fit without treating the instruction label itself as draft prose. "
         "The AI CONTENT BLOCKS payload (when present) lists each block with its status."
     )
+    if (assistant_context or "").strip():
+        system += (
+            " Follow the document's Studio Assistant template (its core soul skill and assigned "
+            "skills) and use its special memory file for continuity with generated posts."
+        )
     parts = [
         f"DOCUMENT TITLE:\n{title.strip() or 'Untitled Draft'}",
         f"WHOLE DOCUMENT (context):\n{_clip(doc_text, MAX_DOC_CONTEXT_CHARS) or '(empty document)'}",
     ]
+    if (assistant_context or "").strip():
+        parts.append(
+            "ASSISTANT TEMPLATE & MEMORY (document core soul, template skills, and memory file):\n"
+            + _clip(assistant_context or "", 14000)
+        )
     if zone_payload and zone_payload.get("zoneCount"):
         parts.append(
             "AI CONTENT BLOCKS (machine-readable; status=ungenerated means the inline "

@@ -506,15 +506,16 @@ class TestWritingStudioPluginApi(unittest.TestCase):
             self.assertIn("Current agent profile: alakazam", ctx_text)
             self.assertIn("On Agent Memory", ctx_text)
             self.assertIn('Selected passage in editor: "Shared document context"', ctx_text)
-            self.assertIn("Shared document context replaces fragile single-bot history.", ctx_text)
+            self.assertNotIn("Recent human-dictated ideas", ctx_text)
             self.assertNotIn("Shared cross-agent handoff notes", ctx_text)
             self.assertNotIn("writing_studio_add_handoff_note", ctx_text)
 
-            # Tool read works for second agent with block IDs intact and no handoff payload
+            # Tool read works for second agent with block IDs intact, no handoff or dictation payloads
             read_res = json.loads(agent_bridge.handle_read({}))
             self.assertTrue(read_res["ok"])
             self.assertEqual(read_res["id"], doc_id)
             self.assertNotIn("handoffNotes", read_res)
+            self.assertNotIn("dictatedIdeas", read_res)
             self.assertTrue(any("moreover" in b["text"].lower() for b in read_res["blocks"]))
 
             # Batch replace updates multiple blocks in one compact call without returning full document JSON

@@ -633,6 +633,311 @@
   margin-top: 0.65rem;
 }
 
+/* Studio Assistant form (route, template, special memory file) */
+.hws-assistant-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.15rem;
+}
+
+.hws-assistant-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.hws-assistant-field {
+  display: grid;
+  grid-template-columns: 4.6rem minmax(0, 1fr);
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.hws-assistant-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  color: var(--hws-fg-muted);
+  letter-spacing: 0.01em;
+}
+
+.hws-assistant-select {
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  padding: 0 0.4rem;
+  border-radius: 6px;
+  border: 1px solid var(--hws-border);
+  background: var(--hws-editor-bg);
+  color: var(--hws-fg);
+  font-size: 0.72rem;
+  font-family: var(--hws-font-sans);
+  text-overflow: ellipsis;
+}
+
+.hws-assistant-block {
+  border-top: 1px solid var(--hws-border);
+  padding-top: 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+
+.hws-assistant-block-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.hws-assistant-link {
+  border: none;
+  background: transparent;
+  padding: 0;
+  color: var(--hws-primary);
+  font-size: 0.69rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hws-assistant-link:hover {
+  text-decoration: underline;
+}
+
+.hws-assistant-link[disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+
+.hws-template-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.71rem;
+  color: var(--hws-fg-muted);
+}
+
+.hws-template-core {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0.14rem 0.42rem;
+  border-radius: 9999px;
+  border: 1px solid color-mix(in srgb, var(--hws-primary) 55%, transparent);
+  background: color-mix(in srgb, var(--hws-primary) 16%, transparent);
+  color: var(--hws-fg);
+  font-family: var(--hws-font-mono);
+  font-size: 0.67rem;
+  font-weight: 600;
+}
+
+.hws-template-skills {
+  font-size: 0.68rem;
+  color: var(--hws-fg-subtle);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.hws-assistant-memory-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+}
+
+.hws-memory-card {
+  padding: 0.45rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--hws-border);
+  background: var(--hws-editor-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 0.28rem;
+}
+
+.hws-memory-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.4rem;
+}
+
+.hws-memory-file {
+  font-family: var(--hws-font-mono);
+  font-size: 0.66rem;
+  color: var(--hws-fg-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hws-memory-pill {
+  flex-shrink: 0;
+  font-family: var(--hws-font-mono);
+  font-size: 0.6rem;
+  padding: 0.08rem 0.35rem;
+  border-radius: 9999px;
+  border: 1px solid var(--hws-border);
+  color: var(--hws-fg-subtle);
+}
+
+.hws-memory-preview {
+  margin: 0;
+  font-size: 0.69rem;
+  line-height: 1.35;
+  color: var(--hws-fg-muted);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hws-memory-mode {
+  font-size: 0.62rem;
+  color: var(--hws-fg-subtle);
+}
+
+.hws-assistant-status {
+  margin: 0;
+  font-size: 0.68rem;
+  color: var(--hws-fg-subtle);
+}
+
+.hws-assistant-status.is-error {
+  color: var(--hws-danger);
+}
+
+.hws-template-dialog-body {
+  gap: 0.55rem;
+  overflow: hidden;
+  min-height: 0;
+}
+
+.hws-template-help {
+  margin: 0;
+  font-size: 0.73rem;
+  line-height: 1.4;
+  color: var(--hws-fg-muted);
+}
+
+.hws-template-search {
+  width: 100%;
+  height: 30px;
+  padding: 0 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--hws-border);
+  background: var(--hws-editor-bg);
+  color: var(--hws-fg);
+  font-size: 0.74rem;
+}
+
+.hws-template-selection {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 0.7rem;
+  color: var(--hws-fg-muted);
+}
+
+.hws-skill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  max-height: 46vh;
+  overflow-y: auto;
+  padding-right: 0.15rem;
+}
+
+.hws-skill-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.4rem 0.5rem;
+  border-radius: 6px;
+  border: 1px solid var(--hws-border);
+  background: var(--hws-editor-bg);
+}
+
+.hws-skill-row.is-selected {
+  border-color: color-mix(in srgb, var(--hws-primary) 50%, var(--hws-border));
+}
+
+.hws-skill-check {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.hws-skill-name {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--hws-fg);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hws-skill-badge {
+  font-family: var(--hws-font-mono);
+  font-size: 0.58rem;
+  padding: 0.05rem 0.3rem;
+  border-radius: 9999px;
+  border: 1px solid var(--hws-border);
+  color: var(--hws-fg-subtle);
+}
+
+.hws-skill-core {
+  border: 1px solid var(--hws-border);
+  background: transparent;
+  color: var(--hws-fg-subtle);
+  border-radius: 9999px;
+  padding: 0.12rem 0.45rem;
+  font-size: 0.62rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.hws-skill-core.is-core {
+  border-color: color-mix(in srgb, var(--hws-primary) 60%, transparent);
+  background: color-mix(in srgb, var(--hws-primary) 20%, transparent);
+  color: var(--hws-fg);
+  font-weight: 600;
+}
+
+.hws-skill-desc {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 0.67rem;
+  line-height: 1.35;
+  color: var(--hws-fg-subtle);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.hws-memory-dialog-body {
+  gap: 0.55rem;
+}
+
+.hws-memory-textarea {
+  width: 100%;
+  min-height: 220px;
+  resize: vertical;
+  padding: 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--hws-border);
+  background: var(--hws-editor-bg);
+  color: var(--hws-fg);
+  font-family: var(--hws-font-mono);
+  font-size: 0.7rem;
+  line-height: 1.45;
+}
+
 .hws-assistant-blocks {
   display: flex;
   flex-direction: column;

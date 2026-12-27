@@ -108,7 +108,6 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             )
             stats = provenance_stats(doc_node)
             outline = extract_outline(doc_node)
-            dictations = storage.get_dictation_texts(doc_id)[-4:]
             pending = storage.get_pending_approvals(doc_id)
             audits = storage.get_audit_entries(doc_id, limit=5)
             pasted_part = f", {stats.get('pastedWords', 0)} pasted ({stats.get('pastedPercent', 0)}%)" if stats.get("pastedWords") else ""
@@ -131,11 +130,6 @@ def build_pre_llm_context(**_kwargs: Any) -> Optional[dict[str, str]]:
             selection = _clip(str(focus.get("selection_text") or ""), 400)
             if selection:
                 lines.append(f'Selected passage in editor: "{selection}"')
-
-            if dictations:
-                lines.append("Recent human-dictated ideas (keep faithful & human-origin):")
-                for item in dictations:
-                    lines.append(f'- "{_clip(item, 180)}"')
 
             recent_actions = [
                 a for a in audits if a.get("action") in ("doc.insert", "doc.replace", "doc.edit", "doc.dictation", "doc.version")
@@ -199,7 +193,6 @@ def handle_get_active(args: dict[str, Any], **_kw: Any) -> str:
                     "stats": provenance_stats(doc_node),
                     "outline": extract_outline(doc_node),
                     "pendingApprovalsCount": len(storage.get_pending_approvals(doc_id)),
-                    "dictationCount": len(storage.get_dictation_texts(doc_id)),
                 },
             }
         )
@@ -243,7 +236,6 @@ def handle_read(args: dict[str, Any], **_kw: Any) -> str:
         if not res.get("ok"):
             return _json_err(str(res.get("error") or "Unable to read document"))
         data = dict(res.get("data") or {})
-        data["dictatedIdeas"] = storage.get_dictation_texts(doc_id)[-10:]
         data["pendingApprovals"] = storage.get_pending_approvals(doc_id)
         focus = storage.get_focus(max_age_seconds=300.0)
         if focus and focus.get("doc_id") == doc_id and focus.get("selection_text"):
@@ -419,10 +411,10 @@ TOOL_SPECS: list[tuple[str, str, dict[str, Any], Any, str]] = [
     ),
     (
         "writing_studio_read",
-        "Read the full structured blocks (with block IDs for targeted edits) and dictated human ideas of a Writing Studio document.",
+        "Read the full structured blocks (with block IDs for targeted edits) and active selection of a Writing Studio document.",
         {
             "name": "writing_studio_read",
-            "description": "Read full blocks, block IDs, and the human dictated corpus for a document (defaults to the active open draft).",
+            "description": "Read full blocks, block IDs, and document context for a document (defaults to the active open draft).",
             "parameters": {
                 "type": "object",
                 "properties": {

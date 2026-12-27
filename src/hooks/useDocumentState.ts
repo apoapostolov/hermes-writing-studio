@@ -116,7 +116,6 @@ export function useDocumentState() {
     const nextSig = JSON.stringify({
       u: res.document.updated_at,
       p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
-      d: res.dictationCount ?? 0,
     });
     if (nextSig === docSignatureRef.current) {
       return;
@@ -128,7 +127,6 @@ export function useDocumentState() {
     $activeStats.set(res.stats);
     setOutline(res.outline);
     setPendingApprovals(res.pendingApprovals ?? []);
-    setDictationCount(res.dictationCount ?? 0);
     setUserEditedBlocks(res.document.userEditedBlocks ?? []);
   }, []);
 
@@ -187,7 +185,6 @@ export function useDocumentState() {
         docSignatureRef.current = JSON.stringify({
           u: res.document.updated_at,
           p: (res.pendingApprovals ?? []).map((a) => `${a.id}:${a.status}`),
-          d: res.dictationCount ?? dictationCount,
         });
         setStats(res.stats);
         $activeStats.set(res.stats);
@@ -311,7 +308,7 @@ export function useDocumentState() {
       });
       try {
         const res = await recordDictation(docId, transcript, 'editor');
-        setDictationCount(res.dictationCount);
+        setDictationCount((n) => n + 1);
       } catch {
         setDictationCount((c) => c + 1);
       }
