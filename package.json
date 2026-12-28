@@ -1,6 +1,6 @@
 {
   "name": "hermes-writing-studio",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "description": "Hermes Desktop long-form writing studio plugin with voice dictation, scoped agent authority, and non-overridable AIP/0.1 provenance.",
   "type": "module",
