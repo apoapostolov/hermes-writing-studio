@@ -1306,10 +1306,9 @@ dialog.hws-dialog::backdrop {
 .hws-zone-card {
   --zone-bg: var(--hws-zone-0-bg);
   --zone-border: var(--hws-zone-0-border);
-  border-radius: 11px;
-  border: 1px solid color-mix(in srgb, var(--zone-border) 42%, var(--hws-border));
-  border-left: 3px solid var(--zone-border);
-  background: color-mix(in srgb, var(--zone-bg) 30%, var(--hws-editor-bg));
+  border-radius: 10px;
+  border: 1px solid color-mix(in srgb, var(--zone-border) 30%, var(--hws-border));
+  background: color-mix(in srgb, var(--zone-bg) 22%, var(--hws-editor-bg));
   padding: 0.55rem 0.6rem 0.6rem;
   display: flex;
   flex-direction: column;
@@ -1896,10 +1895,10 @@ dialog.hws-dialog::backdrop {
 
 .hws-ai-block-selected {
   margin: 0 0 0.5rem;
-  padding: 0.5rem;
-  border-left: 3px solid var(--hws-accent);
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--hws-border);
   background: var(--hws-hover);
-  border-radius: 0 6px 6px 0;
+  border-radius: 7px;
   font-size: 0.78rem;
   line-height: 1.45;
   color: var(--hws-fg-muted);
@@ -1924,8 +1923,7 @@ dialog.hws-dialog::backdrop {
 
 .hws-suggest-quote {
   margin: 0;
-  padding-left: 0.55rem;
-  border-left: 3px solid var(--hws-border);
+  padding: 0;
   font-size: 0.78rem;
   line-height: 1.45;
   color: var(--hws-fg);
