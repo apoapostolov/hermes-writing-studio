@@ -1,7 +1,7 @@
 name: writing-studio
 label: Writing Studio
 kind: standalone
-version: 1.0.1
+version: 1.0.2
 author: rishiruben
 description: >
   Long-form writing canvas for Hermes Desktop with live agent co-writing,

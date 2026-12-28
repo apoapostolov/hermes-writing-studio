@@ -85,7 +85,7 @@ npm run install:hermes
 node scripts/install-local.mjs --ssh user@your-hermes-host
 ```
 
-This repository's default branch is `next`, which carries the 1.0.1 release.
+This repository's default branch is `next`, which carries the 1.0.2 release.
 
 Then enable **Writing Studio** in Hermes Desktop (**Capabilities ▸ Plugins**) or run `hermes plugins enable writing-studio`.
 
